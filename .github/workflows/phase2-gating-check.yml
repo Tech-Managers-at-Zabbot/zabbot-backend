@@ -55,3 +55,15 @@ jobs:
         run: npx ts-node --transpile-only lesson-service/test/daily-word-date.regression.test.ts
       - name: Pàrà evidence-limited transcript scoring regression tests
         run: npx ts-node --transpile-only pronunciation-feedback-service/test/transcription-scoring.regression.test.ts
+      - name: Pàrà experimental acoustic tone comparison unit tests
+        run: npx ts-node --transpile-only pronunciation-feedback-service/test/acoustic-tone-scoring.regression.test.ts
+      - name: Pàrà Yoruba vowel-diacritic and syllable-tone regression tests
+        run: npx ts-node --transpile-only pronunciation-feedback-service/test/yoruba-tone-analysis.regression.test.ts
+
+      - name: Pàrà Phase 2 pitch guidance and alignment regression tests
+        run: npx ts-node --transpile-only pronunciation-feedback-service/test/para-pitch-feedback.regression.test.ts
+      - name: Pàrà STAGING scoring diagnostics and shadow calibration regression tests
+        run: npx ts-node --transpile-only pronunciation-feedback-service/test/para-scoring-diagnostics.regression.test.ts
+
+      - name: Pàrà STAGING conditional ASR and tone reliability gate regression
+        run: npx ts-node --transpile-only pronunciation-feedback-service/test/para-asr-evidence-gating.regression.test.ts
