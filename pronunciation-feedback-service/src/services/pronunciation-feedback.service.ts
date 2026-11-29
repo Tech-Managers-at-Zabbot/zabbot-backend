@@ -21,6 +21,11 @@ import { StatusCodes } from "../../../shared/statusCodes/statusCodes.responses";
 import UserPronunciation from "../../../shared/entities/pronunciation-feedback-service-entities/userPronunciation/user-pronunciation";
 import config from "../../../config/config";
 import { transcriptScore } from "./transcription-scoring";
+import { compareAcousticTones, compareRecoveredAcousticTones } from "./acoustic-tone-scoring";
+import { analyzeYorubaTones } from "./yoruba-tone-analysis";
+import { buildParaPitchFeedback, isolateActiveSpeech } from "./para-pitch-feedback";
+import { buildParaScoringDiagnostics, type ParaScorePath } from "./para-scoring-diagnostics";
+import { decideParaAsrEvidence } from "./para-asr-evidence-gating";
 
 Ffmpeg.setFfmpegPath(ffmpegPath as string);
 
@@ -152,7 +157,7 @@ const comparePronounciation = errorUtilities.withServiceErrorHandling(
     referencePronunciationId,
     file,
     userId,
-    voice = "femaleVoice",
+    voice,
     isInLesson = false,
     isInLessonUrl,
     isInLessonAudioId,
@@ -197,6 +202,7 @@ const comparePronounciation = errorUtilities.withServiceErrorHandling(
     try {
       let url: string;
       let audioId: string;
+      let trustedYorubaWord: string | null = null;
 
       if (!isInLesson) {
         const masterPronunciation =
@@ -206,7 +212,39 @@ const comparePronounciation = errorUtilities.withServiceErrorHandling(
         if (!masterPronunciation) {
           throw errorUtilities.createError("Reference file not found", 404);
         }
+        // Never silently select a different recording from the one the learner
+        // heard. A missing/unknown selection must not produce a misleading score.
+        if (voice !== "maleVoice" && voice !== "femaleVoice") {
+          throw errorUtilities.createError(
+            "Reference voice selection is required (maleVoice or femaleVoice).",
+            400,
+          );
+        }
+        // Legacy male URLs for these six entries are intentionally retained
+        // for database rollback, but were rejected by the STAGING audio QC.
+        // Never silently change the caller's reference: LISTEN must match RECORD.
+        const femaleOnlyIds = new Set([
+          "6e260b49-089e-4932-bb92-27a7cb97fdb9", // Blood
+          "d0df27ba-a5c8-4992-93c8-8546ad24888e", // Chest
+          "59e722e7-c4ca-42ca-bab8-10af3840497e", // Hat
+          "51f7cc31-3a8a-4393-8f10-6ef2a91ad6d8", // Language
+          "e790658f-0e72-46f0-a1ea-c766c3135427", // Nine
+          "9d55aed8-088a-4cd9-a2eb-658e1298abd2", // Shoes
+        ]);
+        if (voice === "maleVoice" && femaleOnlyIds.has(referencePronunciationId)) {
+          throw errorUtilities.createError(
+            "This word currently uses its approved female reference only. Refresh the practice screen.",
+            400,
+          );
+        }
         url = masterPronunciation.get(voice) as string;
+        if (!url || typeof url !== "string") {
+          throw errorUtilities.createError(
+            "The selected reference recording is unavailable.",
+            422,
+          );
+        }
+        trustedYorubaWord = masterPronunciation.get("yorubaWord") as string;
 
         await getMasterFile(url, masterRawFilePath);
 
@@ -297,7 +335,174 @@ const comparePronounciation = errorUtilities.withServiceErrorHandling(
 
       logMemoryUsage("After transcription comparison");
 
-      const finalScore = Math.round(Math.max(0, Math.min(1, combinedSimilarity)) * 100) / 100;
+      // Experimental acoustic score is separately gated. Both inputs are the
+      // actual, trimmed reference and learner PCM, not their text transcripts.
+      // Legacy and transcript-V2 paths are unchanged when the flag is OFF.
+      let selectedSimilarity = combinedSimilarity;
+      let pitchFeedback: ReturnType<typeof buildParaPitchFeedback> = null;
+      let scorePath: ParaScorePath = "legacy-text-only";
+      let diagnosticAcoustic: number | null = null;
+      let diagnosticSyllable: number | null = null;
+      let diagnosticSyllablePattern: number | null = null;
+      let diagnosticInterSyllable: number | null = null;
+      let diagnosticReferenceAudio: Float32Array | null = null;
+      let diagnosticLearnerAudio: Float32Array | null = null;
+      let diagnosticTranscriptComponent = combinedSimilarity;
+      let asrEvidenceDecision: "retain" | "withhold" | "fallback" | null = null;
+      if (process.env.ZABBOT_PARA_ACOUSTIC_SCORING_V1 === "true") {
+        // Never silently return the transcript-only score when the experiment
+        // is enabled: the same transcript would conceal a failed tone analysis.
+        // Both the acoustic score and syllable feedback must use the same
+        // speech-only interval. ffmpeg's existing filter only removes leading
+        // silence; long trailing gaps can distort voiced-frame duration ratios.
+        const acousticReference = isolateActiveSpeech(masterRawAudio);
+        const acousticLearner = isolateActiveSpeech(userRawAudio);
+        // Ordinary scoring is unchanged for recordings the standard extractor
+        // can measure. When it fails on short/quiet vowels, retry pitch
+        // extraction with an adaptive amplitude floor and higher periodicity
+        // threshold; do not treat a quiet microphone as an invalid word.
+        const primaryAcoustic = acousticReference && acousticLearner
+          ? compareAcousticTones(acousticReference, acousticLearner)
+          : null;
+        const recoveryReference = acousticReference ?? masterRawAudio;
+        const recoveryLearner = acousticLearner ?? userRawAudio;
+        const acoustic = primaryAcoustic ??
+          compareRecoveredAcousticTones(recoveryReference, recoveryLearner);
+        if (!acoustic) {
+          console.warn("Pàrà acoustic comparison unavailable after speech isolation", {
+            referenceSamples: acousticReference?.length ?? 0,
+            learnerSamples: acousticLearner?.length ?? 0,
+          });
+          // A recording with insufficient pitch evidence is not a server fault.
+          // Never disguise transcript similarity as pronunciation accuracy.
+          throw errorUtilities.createError(
+            "We could not measure enough clear voiced speech. Please record the word again in a quiet place.",
+            422,
+          );
+        }
+        // Provisional blend, pending human-labeled Yorùbá calibration.
+        diagnosticAcoustic = acoustic.score;
+        diagnosticReferenceAudio = primaryAcoustic ? acousticReference : recoveryReference;
+        diagnosticLearnerAudio = primaryAcoustic ? acousticLearner : recoveryLearner;
+        const lexicalMatch = transcriptScore(userTranscription, masterTranscription);
+        diagnosticTranscriptComponent = lexicalMatch;
+        // Only trusted reference pronunciation metadata is eligible. Lesson
+        // audio lacks validated syllable text in this request, so retain the
+        // previous acoustic scoring rather than guessing text from Whisper.
+        const toneEvidence = analyzeYorubaTones(
+          trustedYorubaWord,
+          primaryAcoustic ? acousticReference! : recoveryReference,
+          primaryAcoustic ? acousticLearner! : recoveryLearner,
+        );
+        if (toneEvidence) {
+          // Use syllable-relative motion alongside the whole-word acoustic
+          // contour and recognized text. Uncalibrated weights, STAGING only.
+          const syllableScore =
+            0.65 * toneEvidence.interSyllableScore +
+            0.35 * toneEvidence.learnerPatternScore;
+          scorePath = "acoustic-syllable-transcript";
+          diagnosticSyllable = syllableScore;
+          diagnosticSyllablePattern = toneEvidence.learnerPatternScore;
+          diagnosticInterSyllable = toneEvidence.interSyllableScore;
+          selectedSimilarity =
+            0.55 * acoustic.score + 0.25 * syllableScore + 0.20 * lexicalMatch;
+          console.info("Pàrà experimental syllable tone diagnostics", {
+            expectedPattern: toneEvidence.expectedPattern.join(""),
+            referencePatternScore: toneEvidence.referencePatternScore,
+            learnerPatternScore: toneEvidence.learnerPatternScore,
+            interSyllableScore: toneEvidence.interSyllableScore,
+            syllableScore: Math.round(syllableScore * 100) / 100,
+            syllableCount: toneEvidence.evidence.length,
+          });
+        } else {
+          // Preserve previous behavior for unsafe/unknown/unalignable text,
+          // including reference clips inside Bites.
+          scorePath = "acoustic-transcript-fallback";
+          selectedSimilarity = acoustic.score * 0.6 + lexicalMatch * 0.4;
+        }
+        // The conservative ASR evidence gate is separately enabled only
+        // for standalone predefined-word Pàrà in STAGING. In-lesson clips
+        // have no trusted word mapping, so their existing scoring is unchanged.
+        // Active for standalone Pàrà on the STAGING branch under the existing
+        // acoustic-scoring gate. No extra environment flag is required.
+        const conditionalAsrEnabled = !isInLesson;
+        if (conditionalAsrEnabled) {
+          // Get estimated syllable alignment even if optional graph rendering
+          // is disabled: scoring must not depend on a UI feature flag.
+          const qualityFeedback = buildParaPitchFeedback(
+            trustedYorubaWord, recoveryReference, recoveryLearner,
+            process.env.ZABBOT_PARA_PITCH_GRAPH_OCTAVE_REPAIR_V1 === "true",
+          );
+          const decision = decideParaAsrEvidence({
+            expectedWord: trustedYorubaWord,
+            referenceTranscript: masterTranscription,
+            learnerTranscript: userTranscription,
+            acousticScore: acoustic.score,
+            acousticReferenceVoicedFrames: acoustic.referenceVoicedFrames,
+            acousticLearnerVoicedFrames: acoustic.learnerVoicedFrames,
+            syllableToneScore: diagnosticSyllable,
+            referencePatternScore: toneEvidence?.referencePatternScore ?? null,
+            alignmentConfidence: qualityFeedback?.confidence ?? null,
+          });
+          if (decision.kind === "retry") {
+            throw errorUtilities.createError(decision.reason, 422);
+          }
+          selectedSimilarity = decision.score;
+          asrEvidenceDecision = decision.kind;
+          if (decision.kind === "fallback") {
+            scorePath = "acoustic-transcript-fallback";
+            diagnosticSyllable = null;
+          }
+        }
+        // API v2 is opt-in and independent of the existing acoustic flag.
+        // Only database-owned text is trusted; lesson clips have no safe alignment.
+        if (process.env.ZABBOT_PARA_PITCH_FEEDBACK_V2 === "true") {
+          pitchFeedback = buildParaPitchFeedback(
+            trustedYorubaWord,
+            primaryAcoustic ? acousticReference! : recoveryReference,
+            primaryAcoustic ? acousticLearner! : recoveryLearner,
+            process.env.ZABBOT_PARA_PITCH_GRAPH_OCTAVE_REPAIR_V1 === "true",
+          );
+        }
+        console.info("Pàrà acoustic comparison diagnostics", {
+          meanCentsDifference: Math.round(acoustic.meanCentsDifference),
+          acousticScore: acoustic.score,
+          referenceVoicedFrames: acoustic.referenceVoicedFrames,
+          learnerVoicedFrames: acoustic.learnerVoicedFrames,
+        });
+      }
+
+      const finalScore = Math.round(Math.max(0, Math.min(1, selectedSimilarity)) * 100) / 100;
+      // Diagnostic mode changes neither the live score nor the feedback copy.
+      // It is opt-in and intended only for the dedicated STAGING backend.
+      const scoringDiagnostics = process.env.ZABBOT_PARA_SCORING_DIAGNOSTICS_V1 === "true"
+        ? buildParaScoringDiagnostics({
+            referenceId: !isInLesson ? audioId : null,
+            voice: !isInLesson ? voice : null,
+            expectedWord: trustedYorubaWord,
+            referenceTranscript: masterTranscription,
+            learnerTranscript: userTranscription,
+            path: scorePath,
+            acousticScore: diagnosticAcoustic,
+            syllableScore: diagnosticSyllable,
+            syllablePatternScore: diagnosticSyllablePattern,
+            interSyllableScore: diagnosticInterSyllable,
+            transcriptComponent: diagnosticTranscriptComponent,
+            liveScore: finalScore,
+            referenceAudio: diagnosticReferenceAudio,
+            learnerAudio: diagnosticLearnerAudio,
+          })
+        : null;
+
+      if (scoringDiagnostics && asrEvidenceDecision) {
+        scoringDiagnostics.scoring.effectiveAsrDecision = asrEvidenceDecision;
+        scoringDiagnostics.scoring.effectiveWeights = asrEvidenceDecision === "withhold"
+          ? { acoustic: 0.55 / 0.8, syllableTone: 0.25 / 0.8, transcript: 0 }
+          : asrEvidenceDecision === "fallback"
+            ? { acoustic: 0.60, syllableTone: 0, transcript: 0.40 }
+            : { acoustic: 0.55, syllableTone: 0.25, transcript: 0.20 };
+        scoringDiagnostics.scoring.effectiveScore = finalScore;
+      }
 
       // Create waveform plot (keep this lightweight visualization)
       await plotOverlay(masterRawAudio, userRawAudio, plotPath);
@@ -365,6 +570,9 @@ const comparePronounciation = errorUtilities.withServiceErrorHandling(
           textSimilarity: textSimilarity,
           finalScore,
           plot: plotResult,
+          ...(scoringDiagnostics ? { scoringDiagnostics } : {}),
+          ...(!isInLesson ? { referenceVoice: voice, referencePronunciationId: audioId } : {}),
+          ...(pitchFeedback ? { pitchFeedback } : {}),
           // Removed dtwPlot to save memory
         },
       );
@@ -384,6 +592,9 @@ const comparePronounciation = errorUtilities.withServiceErrorHandling(
 
       logMemoryUsage("End of comparePronounciation - error");
 
+      // Preserve intentional client-error statuses (e.g., unscorable audio)
+      // instead of incorrectly wrapping them as an internal HTTP 500.
+      if (error?.isOperational && error?.statusCode) throw error;
       throw errorUtilities.createError(
         `Error comparing pronunciation: ${error.message}`,
         500,
