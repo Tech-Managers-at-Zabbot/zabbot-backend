@@ -220,6 +220,23 @@ const comparePronounciation = errorUtilities.withServiceErrorHandling(
             400,
           );
         }
+        // Legacy male URLs for these six entries are intentionally retained
+        // for database rollback, but were rejected by the STAGING audio QC.
+        // Never silently change the caller's reference: LISTEN must match RECORD.
+        const femaleOnlyIds = new Set([
+          "6e260b49-089e-4932-bb92-27a7cb97fdb9", // Blood
+          "d0df27ba-a5c8-4992-93c8-8546ad24888e", // Chest
+          "59e722e7-c4ca-42ca-bab8-10af3840497e", // Hat
+          "51f7cc31-3a8a-4393-8f10-6ef2a91ad6d8", // Language
+          "e790658f-0e72-46f0-a1ea-c766c3135427", // Nine
+          "9d55aed8-088a-4cd9-a2eb-658e1298abd2", // Shoes
+        ]);
+        if (voice === "maleVoice" && femaleOnlyIds.has(referencePronunciationId)) {
+          throw errorUtilities.createError(
+            "This word currently uses its approved female reference only. Refresh the practice screen.",
+            400,
+          );
+        }
         url = masterPronunciation.get(voice) as string;
         if (!url || typeof url !== "string") {
           throw errorUtilities.createError(
