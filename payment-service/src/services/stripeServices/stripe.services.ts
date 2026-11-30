@@ -1,3 +1,4 @@
+import { ensureLeaderboardRow } from "../../../../shared/leaderboard/ensureLeaderboardRow";
 import { helperFunctions } from "../../utilities/index";
 import usersRepositories from "../../repositories/paymentRepositories/payment.repositories";
 import {
@@ -506,6 +507,9 @@ const handleCheckoutSessionCompleted = errorUtilities.withServiceErrorHandling(
 
       if (transaction.transactionType === TransactionType.SUBSCRIPTION) {
         await queueAdminAlert("subscription", transaction.userId, transaction.id);
+        await ensureLeaderboardRow(transaction.userId).catch(error =>
+          console.error("Subscriber leaderboard row initialization failed", transaction.userId, error),
+        );
       }
       console.log(`Lifetime trial granted for transaction: ${transaction.id}`);
       return responseUtilities.handleServicesResponse(
@@ -577,6 +581,9 @@ const handleCheckoutSessionCompleted = errorUtilities.withServiceErrorHandling(
 
       if (transaction.transactionType === TransactionType.SUBSCRIPTION) {
         await queueAdminAlert("subscription", transaction.userId, transaction.id);
+        await ensureLeaderboardRow(transaction.userId).catch(error =>
+          console.error("Subscriber leaderboard row initialization failed", transaction.userId, error),
+        );
       }
       console.log(
         `Subscription checkout completed for transaction: ${transaction.id}`,
@@ -618,6 +625,9 @@ const handleCheckoutSessionCompleted = errorUtilities.withServiceErrorHandling(
 
     if (transaction.transactionType === TransactionType.SUBSCRIPTION) {
       await queueAdminAlert("subscription", transaction.userId, transaction.id);
+        await ensureLeaderboardRow(transaction.userId).catch(error =>
+          console.error("Subscriber leaderboard row initialization failed", transaction.userId, error),
+        );
     }
     console.log(`Payment succeeded for transaction: ${transaction.id}`);
     return responseUtilities.handleServicesResponse(
