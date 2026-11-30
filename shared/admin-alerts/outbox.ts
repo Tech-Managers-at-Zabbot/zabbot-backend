@@ -1,5 +1,6 @@
 import { QueryTypes } from "sequelize";
 import { users_service_db } from "../../config/databases";
+import { alertEventKey } from "./alertPolicy";
 
 export type AdminAlertKind = "registration" | "subscription";
 
@@ -15,9 +16,7 @@ export async function queueAdminAlert(
 ): Promise<void> {
   if (process.env.ZABBOT_ADMIN_ALERTS_ENABLED !== "true") return;
   if (!userId || (kind === "subscription" && !referenceId)) return;
-  const eventKey = kind === "registration"
-    ? `registration:${userId}`
-    : `subscription:${referenceId}`;
+  const eventKey = alertEventKey(kind, userId, referenceId);
   try {
     await users_service_db.query(
       `INSERT INTO public.zabbot_admin_email_outbox
