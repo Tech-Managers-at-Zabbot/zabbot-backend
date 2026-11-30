@@ -5,6 +5,7 @@ import Users from "../shared/entities/user-service-entities/users/users.entities
 import Transactions from "../shared/entities/payment-service-entities/transactions/transactions";
 import UserSubscriptions from "../shared/entities/payment-service-entities/subscriptions/userSubscriptions";
 import nodemailerService from "../notification-service/src/services/nodemailerService";
+import { isNewCompletedCheckout, retrySeconds } from "../shared/admin-alerts/alertPolicy";
 
 interface AlertRow {
   event_key: string;
@@ -15,13 +16,9 @@ interface AlertRow {
   created_at: Date | string;
 }
 
-const RECIPIENT = "FINANCE@Zabbot.com";
+const RECIPIENT = process.env.ZABBOT_ADMIN_NOTIFICATION_EMAIL || "FINANCE@Zabbot.com";
 const MAX_ATTEMPTS = 8;
 const flagEnabled = () => process.env.ZABBOT_ADMIN_ALERTS_ENABLED === "true";
-
-export function retrySeconds(attempt: number): number {
-  return Math.min(3600, 30 * Math.pow(2, Math.max(0, attempt - 1)));
-}
 
 /** Claim work atomically so multiple backend instances don't process the same event. */
 async function claimAlerts(): Promise<AlertRow[]> {
@@ -68,15 +65,17 @@ async function sendAlert(row: AlertRow): Promise<void> {
   } else {
     if (!row.reference_id) throw new Error("Subscription event has no transaction ID");
     const txn = await Transactions.findByPk(row.reference_id);
-    if (!txn || txn.userId !== user.id ||
-      (txn.status !== "trialing" && txn.status !== "success") ||
-      txn.transactionType !== "subscription") {
+    if (!txn || txn.userId !== user.id || !isNewCompletedCheckout(txn)) {
       throw new Error("Checkout does not represent a completed new subscription");
     }
     const sub = await UserSubscriptions.findOne({
-      where: { userId: user.id, planId: txn.planId, status: "active" },
+      where: { userId: user.id, planId: txn.planId },
     });
-    if (!sub) throw new Error("New subscription record not yet available");
+    const expectedGateway = txn.planType === "lifetime"
+      ? `lifetime:${txn.id}` : txn.gatewaySubscriptionId;
+    if (!sub || !expectedGateway || sub.gatewaySubscriptionId !== expectedGateway) {
+      throw new Error("Matching subscription record not yet available");
+    }
     subject = "Zabbot | New Subscription";
     text = [
       "A new subscription has been confirmed on Zabbot.",
