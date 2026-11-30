@@ -68,14 +68,13 @@ async function sendAlert(row: AlertRow): Promise<void> {
     if (!txn || txn.userId !== user.id || !isNewCompletedCheckout(txn)) {
       throw new Error("Checkout does not represent a completed new subscription");
     }
-    const sub = await UserSubscriptions.findOne({
-      where: { userId: user.id, planId: txn.planId },
-    });
     const expectedGateway = txn.planType === "lifetime"
       ? `lifetime:${txn.id}` : txn.gatewaySubscriptionId;
-    if (!sub || !expectedGateway || sub.gatewaySubscriptionId !== expectedGateway) {
-      throw new Error("Matching subscription record not yet available");
-    }
+    if (!expectedGateway) throw new Error("Checkout missing gateway subscription linkage");
+    const sub = await UserSubscriptions.findOne({
+      where: { userId: user.id, planId: txn.planId, gatewaySubscriptionId: expectedGateway },
+    });
+    if (!sub) throw new Error("Matching subscription record not yet available");
     subject = "Zabbot | New Subscription";
     text = [
       "A new subscription has been confirmed on Zabbot.",
