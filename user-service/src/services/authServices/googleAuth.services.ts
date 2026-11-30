@@ -1,6 +1,7 @@
 import { Profile, VerifyCallback } from "passport-google-oauth20";
 import usersRepositories from "../../repositories/userRepositories/users.repositories";
 import { v4 } from "uuid";
+import { queueAdminAlert } from "../../../../shared/admin-alerts/outbox";
 import axios from "axios";
 import { Request, Response } from "express";
 import { GeneralResponses } from "../../responses/generalResponses/general.responses";
@@ -112,6 +113,8 @@ const googleOAuthRegister = async (
           error.message,
         );
       });
+
+    await queueAdminAlert("registration", newUser.id);
 
     done(null, {
       token: appAccessToken,
