@@ -22,6 +22,7 @@ dotenvFlow.config({
 import "./cronJob-services/lessonServiceJobs";
 import notificationCron from "./cronJob-services/sendNotificationsJobs";
 import lifetimeTrialChargeCron from "./cronJob-services/lifetimeTrialChargeJobs";
+import { startAdminAlertEmailCron } from "./cronJob-services/adminAlertEmails";
 import express from "express";
 import { createProxyMiddleware, Options } from "http-proxy-middleware";
 import { spawn, ChildProcess } from "child_process";
@@ -320,6 +321,7 @@ async function init() {
   await syncDatabases();
   notificationCron.startNotificationCron()
   lifetimeTrialChargeCron.startLifetimeTrialChargeCron()
+  startAdminAlertEmailCron();
 }
 
 init();
