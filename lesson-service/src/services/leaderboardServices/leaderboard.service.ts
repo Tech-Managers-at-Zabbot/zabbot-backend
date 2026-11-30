@@ -96,18 +96,30 @@ export const updateUserLeaderBoardScoresService =
       // 3️⃣ Transaction for atomic update
       await UserLeaderboard.sequelize.transaction(async (t) => {
         // Lock row for update to prevent race conditions
-        const leaderboard = await UserLeaderboard.findOne({
+        // Google/legacy accounts can be missing the registration-created row.
+        // Create it lazily on the first score update, without granting public
+        // leaderboard eligibility before a qualifying subscription checkout.
+        const [leaderboard] = await UserLeaderboard.findOrCreate({
           where: { userId },
+          defaults: {
+            id: v4(),
+            userId,
+            username: `${user.firstName} ${user.lastName}`,
+            avatar: user.profilePicture,
+            dailyScore: 0,
+            weeklyScore: 0,
+            allTimeScore: 0,
+            quizzesCompleted: 0,
+            quizzesCorrect: 0,
+            dailyWordsListened: 0,
+            lastUpdated: now,
+            lastUpdatedDate: dayStart,
+            lastUpdatedWeek: weekStart,
+            dayStartDate: dayStart,
+            weekStartDate: weekStart,
+          },
           transaction: t,
-          lock: t.LOCK.UPDATE,
         });
-
-        if (!leaderboard) {
-          throw errorUtilities.createError(
-            "Leaderboard record not found",
-            StatusCodes.NotFound,
-          );
-        }
 
         // 4️⃣ Prepare reset if needed
         const resetData: Partial<typeof leaderboard> = {};
@@ -252,10 +264,12 @@ const getUserLeaderboardPositionService =
     const weeklyRank = eligible ? Number(rankRows[0]?.weeklyRank) : null;
     const allTimeRank = eligible ? Number(rankRows[0]?.allTimeRank) : null;
 
-    await UserLeaderboard.update(
-      { dailyRank, weeklyRank, allTimeRank },
-      { where: { userId } },
-    );
+    if (eligible) {
+      await UserLeaderboard.update(
+        { dailyRank: dailyRank!, weeklyRank: weeklyRank!, allTimeRank: allTimeRank! },
+        { where: { userId } },
+      );
+    }
 
     return responseUtilities.handleServicesResponse(
       StatusCodes.OK,
