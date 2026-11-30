@@ -17,6 +17,7 @@ import {
 import { SubscriptionStatus } from "../../../../shared/entities/payment-service-entities/subscriptions/userSubscriptions";
 import Stripe from "stripe";
 import { v4 } from "uuid";
+import { queueAdminAlert } from "../../../../shared/admin-alerts/outbox";
 import transactionsRepositories from "../../repositories/transationRepositories/transaction.repositories";
 import { userSubscriptionService } from "../index";
 import userSubscriptionRepositories from "../../repositories/userSubscirptionRepositories/userSubscription.repositories";
@@ -503,6 +504,9 @@ const handleCheckoutSessionCompleted = errorUtilities.withServiceErrorHandling(
         { grantTrialOnly: true, stripeDates: { trialEndsAt } },
       );
 
+      if (transaction.transactionType === TransactionType.SUBSCRIPTION) {
+        await queueAdminAlert("subscription", transaction.userId, transaction.id);
+      }
       console.log(`Lifetime trial granted for transaction: ${transaction.id}`);
       return responseUtilities.handleServicesResponse(
         StatusCodes.OK,
@@ -571,6 +575,9 @@ const handleCheckoutSessionCompleted = errorUtilities.withServiceErrorHandling(
         );
       }
 
+      if (transaction.transactionType === TransactionType.SUBSCRIPTION) {
+        await queueAdminAlert("subscription", transaction.userId, transaction.id);
+      }
       console.log(
         `Subscription checkout completed for transaction: ${transaction.id}`,
       );
@@ -609,6 +616,9 @@ const handleCheckoutSessionCompleted = errorUtilities.withServiceErrorHandling(
       await userSubscriptionService.createOrUpdateUserSubscription(transaction);
     }
 
+    if (transaction.transactionType === TransactionType.SUBSCRIPTION) {
+      await queueAdminAlert("subscription", transaction.userId, transaction.id);
+    }
     console.log(`Payment succeeded for transaction: ${transaction.id}`);
     return responseUtilities.handleServicesResponse(
       StatusCodes.OK,

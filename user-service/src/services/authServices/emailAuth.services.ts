@@ -1,4 +1,5 @@
 import { v4 } from "uuid";
+import { queueAdminAlert } from "../../../../shared/admin-alerts/outbox";
 import { helperFunctions, endpointCallsUtilities } from "../../utilities/index";
 // import Users from "../../models/users.models";
 import axios from "axios";
@@ -250,6 +251,8 @@ const verifyUserAccountService = errorUtilities.withServiceErrorHandling(
         verifiedAt: new Date(),
       },
     );
+
+    await queueAdminAlert("registration", userId);
 
     return responseUtilities.handleServicesResponse(
       StatusCodes.OK,
