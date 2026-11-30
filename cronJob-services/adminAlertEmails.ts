@@ -1,11 +1,22 @@
 import cron from "node-cron";
 import { QueryTypes } from "sequelize";
 import { users_service_db } from "../config/databases";
-import Users from "../shared/entities/user-service-entities/users/users.entities";
+import { checkedAlertUserId, isEligibleAdminAlertUser } from "../shared/admin-alerts/workerUser";
 import Transactions from "../shared/entities/payment-service-entities/transactions/transactions";
 import UserSubscriptions from "../shared/entities/payment-service-entities/subscriptions/userSubscriptions";
 import nodemailerService from "../notification-service/src/services/nodemailerService";
 import { isNewCompletedCheckout, retrySeconds } from "../shared/admin-alerts/alertPolicy";
+
+interface AlertUser {
+  id: string;
+  email: string;
+  role: string;
+  firstName: string;
+  lastName: string;
+  isVerified: boolean;
+  registerMethod: string;
+  verifiedAt: Date | null;
+}
 
 interface AlertRow {
   event_key: string;
@@ -43,9 +54,28 @@ async function claimAlerts(): Promise<AlertRow[]> {
 }
 
 async function sendAlert(row: AlertRow): Promise<void> {
-  const user = await Users.findByPk(row.user_id);
-  if (!user || user.role !== "user") {
-    throw new Error("Expected registered user not found");
+  // Use the same public.users table and connection as the outbox SQL.
+  // This avoids ORM scoping/paranoid/model registration differences while
+  // retaining a strict active, non-deleted registered-user check.
+  const userId = checkedAlertUserId(row);
+  const users = await users_service_db.query<AlertUser>(
+    `SELECT id, email, role, "firstName", "lastName",
+            "isVerified", "registerMethod", "verifiedAt"
+       FROM public.users
+      WHERE id = CAST(:userId AS uuid)
+        AND "deletedAt" IS NULL
+      LIMIT 1`,
+    {
+      replacements: { userId },
+      type: QueryTypes.SELECT,
+    },
+  );
+  const user = users[0];
+  if (!isEligibleAdminAlertUser(user)) {
+    throw new Error(
+      user ? `Admin alert user has unexpected role: ${String(user.role)}`
+           : `Admin alert user not found for outbox user ID: ${userId}`,
+    );
   }
   const name = [user.firstName, user.lastName].filter(Boolean).join(" ");
   const timestamp = new Date(row.created_at).toISOString();
