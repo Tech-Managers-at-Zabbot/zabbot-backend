@@ -50,6 +50,8 @@ jobs:
         run: npx ts-node shared/admin-alerts/alertPolicy.test.ts
       - name: Verify admin alert outbox user validation
         run: npx ts-node shared/admin-alerts/workerUser.test.ts
+      - name: Subscriber achievement leaderboard policy regression tests
+        run: npx ts-node shared/leaderboard/subscriberEligibility.test.ts
       - name: Run pure entitlement policy unit tests
         run: npx ts-node shared/subscription-gating/entitlementDecision.test.ts
       - name: Run Express endpoint authorization integration tests (mocked database)
