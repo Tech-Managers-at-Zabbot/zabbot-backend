@@ -1,19 +1,34 @@
 -- STAGING NEON ONLY. Run before deploying Achievements STAGING backend.
--- Adds a durable record of the first completed/confirmed learning action.
--- Existing currentStreak/longestStreak/badges are NOT reset.
+-- Adds a durable record of the first recognized learning activity.
+-- Existing currentStreak / longestStreak / badges are NOT reset.
 BEGIN;
 ALTER TABLE public.users
   ADD COLUMN IF NOT EXISTS "firstVerifiedActivityAt" TIMESTAMPTZ;
--- Recognize already completed Steps: do not award an achievement from
--- login, page views, uncompleted attempts, or legacy navigation-based streaks.
+
+-- Recognize historical server-persisted Step completions, successful
+-- standalone Pàrà recordings, and completed AI chat replies.
+-- No credit for registration, page views, or legacy navigation-only streaks.
+WITH learning_evidence AS (
+  SELECT "userId" AS user_id, "completedAt" AS occurred_at
+    FROM public.user_lessons
+   WHERE "isCompleted" = TRUE AND "completedAt" IS NOT NULL
+  UNION ALL
+  SELECT "userId", "createdAt"
+    FROM public.user_pronunciation
+   WHERE "createdAt" IS NOT NULL
+  UNION ALL
+  SELECT c.user_id, m.created_at
+    FROM public.chat_conversations c
+    JOIN public.chat_messages m ON m.conversation_id = c.id
+   WHERE m.role = 'assistant' AND m.created_at IS NOT NULL
+), first_activity AS (
+  SELECT user_id, MIN(occurred_at) AS occurred_at
+    FROM learning_evidence
+   GROUP BY user_id
+)
 UPDATE public.users u
-   SET "firstVerifiedActivityAt" = prior.first_completed
-  FROM (
-    SELECT "userId", MIN("completedAt") AS first_completed
-      FROM public.user_lessons
-     WHERE "isCompleted" = TRUE AND "completedAt" IS NOT NULL
-     GROUP BY "userId"
-  ) prior
- WHERE u.id = prior."userId"
+   SET "firstVerifiedActivityAt" = e.occurred_at
+  FROM first_activity e
+ WHERE u.id = e.user_id
    AND u."firstVerifiedActivityAt" IS NULL;
 COMMIT;
