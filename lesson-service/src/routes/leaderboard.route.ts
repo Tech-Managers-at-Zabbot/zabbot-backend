@@ -31,6 +31,18 @@ router.get("/my-points", generalAuthFunction, async (request: any, response) => 
 });
 
 
+// Authorize the actual premium TTS generation BEFORE the Next server calls
+// Spitch. In particular, a login cookie alone does not grant premium Òwe.
+router.get("/owe-speech-access",
+  generalAuthFunction,
+  requirePremiumEntitlement,
+  (_request: any, response) => {
+    // Premium speech remains usable even if points scoring is rolled back.
+    response.setHeader("Cache-Control", "no-store");
+    response.status(200).json({ permitted: true });
+  },
+);
+
 // Internal-only attestation for completed Òwe audio generation. The browser
 // cannot synthesize the server-only HMAC required for this endpoint.
 router.post("/owe-speech-attestation", generalAuthFunction,

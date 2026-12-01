@@ -400,30 +400,44 @@ router.post("/conversations/:conversationId/send", ...(enforceChat ? [requirePre
     // Never use the browser's claimed exchange count.
     if (process.env.ZABBOT_POINTS_V1_ENFORCE === "true") {
       try {
-        const qualification = await users_service_db.query<{ learnerTurns: string; assistantTurns: string }>(
-          `SELECT
-             COUNT(DISTINCT CASE WHEN m.role = 'user'
-               AND length(trim(m.content)) >= 6
-               AND trim(m.content) ~ '[[:alpha:]]'
-               AND (
-                 array_length(regexp_split_to_array(trim(m.content), '[[:space:]]+'), 1) >= 2
-                 OR length(trim(m.content)) >= 18
-               )
-               THEN regexp_replace(lower(trim(m.content)),
-                 '[[:space:][:punct:]]+', ' ', 'g') END)::text AS "learnerTurns",
-             COUNT(*) FILTER (WHERE m.role = 'assistant'
-               AND length(trim(m.content)) >= 6
-               AND trim(m.content) ~ '[[:alpha:]]')::text AS "assistantTurns"
-           FROM public.chat_messages m
-           JOIN public.chat_conversations c ON c.id = m.conversation_id
-           JOIN public.users u ON u.id = c.user_id
-           WHERE c.id = :conversationId AND c.user_id = :userId
-             AND (m.created_at AT TIME ZONE COALESCE(u."timeZone", 'UTC'))::date =
-                 (NOW() AT TIME ZONE COALESCE(u."timeZone", 'UTC'))::date`,
-          { replacements: { conversationId, userId }, type: QueryTypes.SELECT },
+        // Qualify paired server-persisted messages across conversations in
+        // the learner-local calendar day. This is an observable heuristic,
+        // not a claim of perfect semantic comprehension.
+        const qualification = await users_service_db.query<{ meaningfulPairs: string }>(
+          `WITH local_messages AS (
+              SELECT m.conversation_id, m.role, m.content, m.created_at,
+                     ROW_NUMBER() OVER (
+                       PARTITION BY m.conversation_id, m.role
+                       ORDER BY m.created_at, m.id
+                     ) AS turn_no
+                FROM public.chat_messages m
+                JOIN public.chat_conversations c ON c.id = m.conversation_id
+                JOIN public.users u ON u.id = c.user_id
+               WHERE c.user_id = :userId
+                 AND (m.created_at AT TIME ZONE COALESCE(u."timeZone", 'UTC'))::date =
+                     (NOW() AT TIME ZONE COALESCE(u."timeZone", 'UTC'))::date
+            ), qualified_pairs AS (
+              SELECT regexp_replace(lower(trim(learner.content)),
+                 '[[:space:][:punct:]]+', ' ', 'g') AS normalized
+                FROM local_messages learner
+                JOIN local_messages assistant
+                  ON assistant.conversation_id = learner.conversation_id
+                 AND assistant.turn_no = learner.turn_no
+                 AND assistant.role = 'assistant'
+               WHERE learner.role = 'user'
+                 AND length(trim(learner.content)) >= 6
+                 AND trim(learner.content) ~ '[[:alpha:]]'
+                 AND (array_length(regexp_split_to_array(
+                       trim(learner.content), '[[:space:]]+'), 1) >= 2
+                      OR length(trim(learner.content)) >= 18)
+                 AND length(trim(assistant.content)) >= 6
+                 AND trim(assistant.content) ~ '[[:alpha:]]'
+            )
+            SELECT COUNT(DISTINCT normalized)::text AS "meaningfulPairs"
+              FROM qualified_pairs`,
+          { replacements: { userId }, type: QueryTypes.SELECT },
         );
-        if (Number(qualification[0]?.learnerTurns) >= 3 &&
-            Number(qualification[0]?.assistantTurns) >= 3) {
+        if (Number(qualification[0]?.meaningfulPairs) >= 3) {
           await logVerifiedLearningActivity(userId).catch(error =>
             console.error("Unable to credit qualified Ọ̀rẹ́ streak", error));
           await recordVerifiedPointsAward(userId, {

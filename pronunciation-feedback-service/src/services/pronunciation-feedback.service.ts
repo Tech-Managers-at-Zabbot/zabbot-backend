@@ -1,5 +1,4 @@
 import { logVerifiedLearningActivity } from "../../../shared/achievements/verifiedActivity";
-import { recordVerifiedPointsAward } from "../../../shared/leaderboard/pointsLedger.service";
 import fsPromises from "fs/promises";
 import { decode } from "node-wav";
 import Ffmpeg from "fluent-ffmpeg";
@@ -563,20 +562,20 @@ const comparePronounciation = errorUtilities.withServiceErrorHandling(
       // A completed server-scored attempt qualifies regardless of its score.
       // An unscorable attempt never reaches this success path. Points are
       // capped once per learner-local day by the transactional ledger.
-      // Do not silently report a completed scored attempt when the points
-      // ledger is unavailable. Duplicate daily awards remain a normal no-op.
-      // A retry is safe because ledger uniqueness prevents double credit.
+      // Persist verified scoring evidence separately from the points ledger.
+      // A points outage must not erase a successfully calculated score/graph.
+      // Authenticated retries read ONLY records created by this trusted scorer.
+      let pointsAwardStatus: "processed" | "pending" | "unavailable" | "disabled" = "disabled";
+      const pointsAwardReference = newuserPronunciationData?.id || v4();
       if (process.env.ZABBOT_POINTS_V1_ENFORCE === "true") {
-        const evidence = {
-          activity: "para" as const,
-          receivedValidScoringFeedback: true as const,
-          referenceId: newuserPronunciationData?.id || v4(),
-        };
         try {
-          await recordVerifiedPointsAward(userId, evidence);
-        } catch (firstError) {
-          console.error("First Pàrà points write failed; retrying", firstError);
-          await recordVerifiedPointsAward(userId, evidence);
+          const { creditScoredParaAttempt } = await import(
+            "../../../shared/leaderboard/paraCreditRecovery.service"
+          );
+          pointsAwardStatus = await creditScoredParaAttempt(userId, pointsAwardReference);
+        } catch (pointsError) {
+          console.error("Pàrà recovery outbox could not be written", pointsError);
+          pointsAwardStatus = "unavailable";
         }
       }
       logMemoryUsage("End of comparePronounciation - success");
@@ -593,6 +592,8 @@ const comparePronounciation = errorUtilities.withServiceErrorHandling(
           textSimilarity: textSimilarity,
           finalScore,
           plot: plotResult,
+          pointsAwardStatus,
+          pointsAwardReference,
           ...(scoringDiagnostics ? { scoringDiagnostics } : {}),
           ...(!isInLesson ? { referenceVoice: voice, referencePronunciationId: audioId } : {}),
           ...(pitchFeedback ? { pitchFeedback } : {}),

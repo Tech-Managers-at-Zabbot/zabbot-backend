@@ -13,6 +13,7 @@ export async function recordVerifiedPointsAward(
   userId: string,
   serverVerifiedEvidence: VerifiedPointsEvidence,
   suppliedTransaction?: Transaction,
+  observed?: { awardedAt: Date; learnerTimeZone: string },
 ): Promise<{ awarded: boolean; points: number }> {
   if (process.env.ZABBOT_POINTS_V1_ENFORCE !== "true") {
     return { awarded: false, points: 0 };
@@ -23,8 +24,10 @@ export async function recordVerifiedPointsAward(
       lock: transaction.LOCK.UPDATE,
     });
     if (!user) throw new Error("Learner does not exist");
-    const now = new Date();
-    const timeZone = user.timeZone || "UTC";
+    // Durable server-scored events can be replayed after a transient ledger
+    // outage without moving their points into a different learner-local day.
+    const now = observed?.awardedAt ?? new Date();
+    const timeZone = observed?.learnerTimeZone || user.timeZone || "UTC";
     const decision = decidePointsAward(serverVerifiedEvidence, now, timeZone);
     if (!decision) return { awarded: false, points: 0 };
 
@@ -76,16 +79,20 @@ export async function recordVerifiedPointsAward(
                CAST(:day AS date), CAST(:week AS date), :now, :now)
        ON CONFLICT ("userId") DO UPDATE SET
          "dailyScore" = CASE WHEN user_leaderboard."lastUpdatedDate"::date = CAST(:day AS date)
-           THEN user_leaderboard."dailyScore" + :points ELSE :points END,
+           THEN user_leaderboard."dailyScore" + :points
+            WHEN user_leaderboard."lastUpdatedDate"::date > CAST(:day AS date)
+            THEN user_leaderboard."dailyScore" ELSE :points END,
          "weeklyScore" = CASE WHEN user_leaderboard."lastUpdatedWeek"::date = CAST(:week AS date)
-           THEN user_leaderboard."weeklyScore" + :points ELSE :points END,
+           THEN user_leaderboard."weeklyScore" + :points
+            WHEN user_leaderboard."lastUpdatedWeek"::date > CAST(:week AS date)
+            THEN user_leaderboard."weeklyScore" ELSE :points END,
          "allTimeScore" = user_leaderboard."allTimeScore" + :points,
-         "lastUpdatedDate" = CAST(:day AS date),
-         "lastUpdatedWeek" = CAST(:week AS date),
-         "dayStartDate" = CAST(:day AS date),
-         "weekStartDate" = CAST(:week AS date),
-         "lastUpdated" = :now,
-         "updatedAt" = :now
+         "lastUpdatedDate" = GREATEST(user_leaderboard."lastUpdatedDate"::date, CAST(:day AS date)),
+         "lastUpdatedWeek" = GREATEST(user_leaderboard."lastUpdatedWeek"::date, CAST(:week AS date)),
+         "dayStartDate" = GREATEST(user_leaderboard."dayStartDate"::date, CAST(:day AS date)),
+         "weekStartDate" = GREATEST(user_leaderboard."weekStartDate"::date, CAST(:week AS date)),
+         "lastUpdated" = GREATEST(user_leaderboard."lastUpdated", :now),
+         "updatedAt" = NOW()
        RETURNING id`,
       {
         replacements: {
