@@ -116,10 +116,25 @@ export async function getMyPoints(userId: string, limit = 20, offset = 0) {
   const mondayKey = monday.toISOString().slice(0, 10);
 
   // Keep the existing All-Time score; do not reconstruct or silently reset it.
-  const previous = await users_service_db.query<{ allTimeScore: number }>(
-    `SELECT "allTimeScore" FROM public.user_leaderboard WHERE "userId" = :userId`,
+  const previous = await users_service_db.query<{
+    allTimeScore: number; dailyScore: number; weeklyScore: number;
+    lastUpdatedDate: string | Date; lastUpdatedWeek: string | Date;
+  }>(
+    `SELECT "allTimeScore", "dailyScore", "weeklyScore",
+            "lastUpdatedDate", "lastUpdatedWeek"
+       FROM public.user_leaderboard WHERE "userId" = :userId`,
     { replacements: { userId }, type: QueryTypes.SELECT },
   );
+  const stored = previous[0];
+  const storedDay = stored?.lastUpdatedDate
+    ? new Date(stored.lastUpdatedDate).toISOString().slice(0, 10) : null;
+  const storedWeek = stored?.lastUpdatedWeek
+    ? new Date(stored.lastUpdatedWeek).toISOString().slice(0, 10) : null;
+  // Use the SAME carried-forward, date-qualified balances as the
+  // Today/Week leaderboard, including historical points earned this period.
+  // Points History remains the six-category explanation for new awards only.
+  const todayTotal = storedDay === today ? Number(stored.dailyScore || 0) : 0;
+  const weekTotal = storedWeek === mondayKey ? Number(stored.weeklyScore || 0) : 0;
   const records = await users_service_db.query<{
     activityType: string; points: number; activityReference: string;
     awardedAt: Date; awardLocalDate: string | null;
@@ -173,8 +188,8 @@ export async function getMyPoints(userId: string, limit = 20, offset = 0) {
     learnerTimeZone: zone,
     totalHistory,
     nextOffset,
-    today: Number(periods[0]?.today || 0),
-    week: Number(periods[0]?.week || 0),
+    today: todayTotal,
+    week: weekTotal,
     allTime,
     breakdown: aggregate.map(row => ({ activity: row.activityType, points: Number(row.points) })),
     history: records,
