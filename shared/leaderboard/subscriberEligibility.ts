@@ -11,7 +11,8 @@
  * SQL uses the fixed "l" alias for public.user_leaderboard.
  */
 export const PUBLIC_LEADERBOARD_ELIGIBILITY_SQL = `
-  EXISTS (
+  l."isVisible" = TRUE
+  AND EXISTS (
     SELECT 1
       FROM public.users member
      WHERE member.id = l."userId"
