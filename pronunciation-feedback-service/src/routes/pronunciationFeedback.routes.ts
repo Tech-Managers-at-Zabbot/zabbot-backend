@@ -54,6 +54,25 @@ const cleanupDeniedUpload: express.RequestHandler = (req, res, next) => {
   next();
 };
 
+// Reconcile ONLY previously server-verified Pàrà attempts belonging to this
+// authenticated learner. No browser-provided score/evidence or arbitrary ID.
+router.post("/points/reconcile", generalAuthFunction, async (req: any, res) => {
+  if (process.env.ZABBOT_POINTS_V1_ENFORCE !== "true") {
+    res.status(404).json({ code: "POINTS_DISABLED" }); return;
+  }
+  const userId = req.user?.userId;
+  if (!userId) { res.status(401).json({ code: "LOGIN_REQUIRED" }); return; }
+  try {
+    const { reconcileParaCredits } = await import("../../../shared/leaderboard/paraCreditRecovery.service");
+    const data = await reconcileParaCredits(userId);
+    res.setHeader("Cache-Control", "no-store");
+    res.json({ data });
+  } catch (error) {
+    console.error("Unable to reconcile verified Pàrà points", error);
+    res.status(503).json({ code: "POINTS_RECONCILIATION_UNAVAILABLE" });
+  }
+});
+
 // @ts-ignore
 router.get("/", getRefPronunciationsController);
 // @ts-ignore
