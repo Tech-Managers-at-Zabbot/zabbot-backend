@@ -1,3 +1,4 @@
+import { dailyGoalCreditDecision } from "./dailyGoalAchievementPolicy";
 import UserDailyGoals from "../../../../shared/entities/lesson-service-entities/userDailyGoals/userDailyGoals";
 import Users from "../../../../shared/entities/user-service-entities/users/users.entities";
 import { logVerifiedLearningActivity } from "../../../../shared/achievements/verifiedActivity";
@@ -56,34 +57,34 @@ const completionOfDailyGoals = errorUtilities.withServiceErrorHandling(
         }
 
         const existingGoal = await UserDailyGoals.findOne({ where: { userId, id: goalId } });
-        if (!existingGoal) {
+        const decision = dailyGoalCreditDecision(existingGoal, user.timeZone || "UTC");
+        if (decision === "missing") {
             throw errorUtilities.createError("Daily goal not found for this user", StatusCodes.NotFound);
         }
-        if (existingGoal.isCompleted) {
+        if (decision === "already_complete") {
             return responseUtilities.handleServicesResponse(
                 StatusCodes.OK,
                 DailyGoalResponses.GOAL_ALREADY_COMPLETED,
                 existingGoal
             );
         }
-
+        if (decision === "wrong_day") {
+            throw errorUtilities.createError(
+                "Only today's Word of the Day goal can be completed",
+                StatusCodes.BadRequest
+            );
+        }
+        const now = new Date();
         let today: string;
         try {
             const parts = new Intl.DateTimeFormat("en-US", {
                 timeZone: user.timeZone || "UTC",
                 year: "numeric", month: "2-digit", day: "2-digit"
-            }).formatToParts(new Date());
+            }).formatToParts(now);
             const values = Object.fromEntries(parts.map(part => [part.type, part.value]));
             today = `${values.year}-${values.month}-${values.day}`;
         } catch {
-            today = new Date().toISOString().slice(0, 10);
-        }
-
-        if (String(existingGoal.date) !== today) {
-            throw errorUtilities.createError(
-                "Only today's Word of the Day goal can be completed",
-                StatusCodes.BadRequest
-            );
+            today = now.toISOString().slice(0, 10);
         }
 
         // Atomic false -> true transition. Concurrent submissions/replays
