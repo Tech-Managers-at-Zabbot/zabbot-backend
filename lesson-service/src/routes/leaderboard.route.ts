@@ -35,7 +35,7 @@ router.get("/my-points", generalAuthFunction, async (request: any, response) => 
 // Spitch. In particular, a login cookie alone does not grant premium Òwe.
 router.get("/owe-speech-access",
   generalAuthFunction,
-  ...(process.env.ZABBOT_SUBSCRIPTION_GATING_ENFORCE === "true" ? [requirePremiumEntitlement] : []),
+  requirePremiumEntitlement,
   (request: any, response) => {
     if (process.env.ZABBOT_POINTS_V1_ENFORCE !== "true") {
       response.status(404).json({ code: "OWE_UNAVAILABLE" });
