@@ -131,7 +131,7 @@ async function sendAlert(row: AlertRow): Promise<void> {
         before === after || after.length > 500 || before.length > 500) {
       throw new Error("Invalid name change event snapshot");
     }
-    const safe = (value: string) => value.replace(/[\\r\\n\\t]/g, " ");
+    const safe = (value: string) => value.replace(/[\r\n\t]/g, " ");
     subject = "Zabbot | Leaderboard Name Changed";
     text = [
       "A Zabbot learner changed their public leaderboard name.",
@@ -141,7 +141,7 @@ async function sendAlert(row: AlertRow): Promise<void> {
       `User ID: ${user.id}`,
       `Recorded at (UTC): ${timestamp}`,
       "Review this name for appropriateness. Hide the user using leaderboard moderation if needed.",
-    ].join("\\n");
+    ].join("\n");
   } else {
     throw new Error("Unknown admin alert event type");
   }
