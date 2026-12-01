@@ -2,6 +2,7 @@ import { QueryTypes } from "sequelize";
 import { randomUUID } from "crypto";
 import { users_service_db } from "../../../../config/databases";
 import { recordVerifiedPointsAward } from "../../../../shared/leaderboard/pointsLedger.service";
+import { logVerifiedLearningActivity } from "../../../../shared/achievements/verifiedActivity";
 
 /**
  * Genuine study evidence is based on server-observed, distinct flashcard
@@ -22,7 +23,7 @@ export async function recordFlashcardReveal(
 ) {
   if (![sessionId, flashcardId].every(id => /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(id)))
     throw new Error("Invalid session or flashcard ID");
-  return users_service_db.transaction(async t => {
+  const result = await users_service_db.transaction(async t => {
     // Serialize simultaneous submissions and do not accept old or foreign sessions.
     const owned = await users_service_db.query<{ id: string; startedAt: Date }>(
       `SELECT id, "startedAt" FROM public.points_flashcard_sessions
@@ -47,7 +48,7 @@ export async function recordFlashcardReveal(
     // One card at a time; a request burst is not proof of deliberate study.
     const last = previous[0]?.revealedAt;
     if (last && Date.now() - new Date(last).getTime() < 1000) {
-      return { distinctCards: previous.length, awarded: false };
+      return { distinctCards: previous.length, awarded: false, newCard: false };
     }
     if (previous.some(row => row.flashcardId === flashcardId)) {
       return { distinctCards: previous.length, awarded: false };
@@ -72,6 +73,13 @@ export async function recordFlashcardReveal(
         { replacements: { userId, sessionId, awarded }, transaction: t },
       );
     }
-    return { distinctCards, awarded };
+    return { distinctCards, awarded, newCard: true };
   });
+  // Once five distinct cards are studied, this is a valid learning activity
+  // for achievements even when the daily points category is already capped.
+  if (result.newCard && result.distinctCards >= 5) {
+    await logVerifiedLearningActivity(userId).catch(error =>
+      console.error("Unable to credit completed flashcard streak", error));
+  }
+  return { distinctCards: result.distinctCards, awarded: result.awarded };
 }
