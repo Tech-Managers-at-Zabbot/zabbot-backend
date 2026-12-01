@@ -21,10 +21,9 @@ export function decideQuizScoringMode(
   usedAttempts: number;
 } {
   const priorCorrect = previous?.isCorrect === true;
-  const priorIncorrect = previous?.isCorrect === false;
   // Legacy wrong answers without a recorded attempt #1 count as the first
   // attempt; existing first-attempt records must not be counted twice.
-  const legacyAttempts = priorIncorrect && !attempts.some(a => a.attemptNumber === 1) ? 1 : 0;
+  const legacyAttempts = previous && !attempts.some(a => a.attemptNumber === 1) ? 1 : 0;
   const highestRecorded = attempts.reduce((max, a) => Math.max(max, a.attemptNumber), 0);
   const usedAttempts = Math.max(highestRecorded, legacyAttempts);
   const completed = priorCorrect || attempts.some(a => a.isCorrect) || usedAttempts >= 3;
