@@ -1,22 +1,38 @@
 /**
- * A question is scored only in its first learning round. After it is
- * answered correctly or three graded attempts, the learner can practice
- * indefinitely but may not regain a first-try award.
+ * A legacy incorrect answer represents one unsuccessful attempt, NOT proof
+ * that a learner completed three attempts. Historical answers never become
+ * eligible for a new first-try reward.
  *
- * Historical quiz answers predating this ledger are completed legacy work,
- * never eligible for retroactive points.
+ * We retain the original three-attempt learning round, with unlimited
+ * zero-point practice after correctness or exhausted attempts.
  */
+export type HistoricalQuizAnswer = { isCorrect: boolean } | null;
+export type PersistedQuizAttempt = { attemptNumber: number; isCorrect: boolean };
+
 export function decideQuizScoringMode(
-  historicalRecordedAnswer: boolean,
-  attempts: readonly { isCorrect: boolean }[],
+  previous: HistoricalQuizAnswer,
+  attempts: readonly PersistedQuizAttempt[],
   answerCorrect: boolean,
-): { practiceMode: boolean; firstAttemptAwardEligible: boolean; nextAttemptNumber: number } {
-  const practiceMode = historicalRecordedAnswer ||
-    attempts.length >= 3 ||
-    attempts.some(attempt => attempt.isCorrect);
+): {
+  practiceMode: boolean;
+  completed: boolean;
+  firstAttemptAwardEligible: boolean;
+  nextAttemptNumber: number;
+  usedAttempts: number;
+} {
+  const priorCorrect = previous?.isCorrect === true;
+  const priorIncorrect = previous?.isCorrect === false;
+  // Legacy wrong answers without a recorded attempt #1 count as the first
+  // attempt; existing first-attempt records must not be counted twice.
+  const legacyAttempts = priorIncorrect && !attempts.some(a => a.attemptNumber === 1) ? 1 : 0;
+  const highestRecorded = attempts.reduce((max, a) => Math.max(max, a.attemptNumber), 0);
+  const usedAttempts = Math.max(highestRecorded, legacyAttempts);
+  const completed = priorCorrect || attempts.some(a => a.isCorrect) || usedAttempts >= 3;
   return {
-    practiceMode,
-    firstAttemptAwardEligible: !practiceMode && attempts.length === 0 && answerCorrect,
-    nextAttemptNumber: practiceMode ? attempts.length : attempts.length + 1,
+    practiceMode: completed,
+    completed,
+    firstAttemptAwardEligible: !previous && usedAttempts === 0 && answerCorrect,
+    nextAttemptNumber: completed ? usedAttempts : usedAttempts + 1,
+    usedAttempts,
   };
 }
