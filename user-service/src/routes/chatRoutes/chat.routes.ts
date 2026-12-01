@@ -1,4 +1,5 @@
 import { logVerifiedLearningActivity } from "../../../../shared/achievements/verifiedActivity";
+import { recordVerifiedPointsAward } from "../../../../shared/leaderboard/pointsLedger.service";
 import express, { Request, Response } from "express";
 import { randomUUID } from "crypto";
 import { QueryTypes } from "sequelize";
@@ -394,6 +395,39 @@ router.post("/conversations/:conversationId/send", ...(enforceChat ? [requirePre
     completed = true;
     await logVerifiedLearningActivity(userId).catch(error =>
       console.error("Unable to credit completed AI conversation", error));
+
+    // Reward only after three independently persisted, meaningful learner/AI
+    // exchanges in the same conversation on the learner's local calendar day.
+    // Never use the browser's claimed exchange count.
+    if (process.env.ZABBOT_POINTS_V1_ENFORCE === "true") {
+      try {
+        const qualification = await users_service_db.query<{ learnerTurns: string; assistantTurns: string }>(
+          `SELECT
+             COUNT(DISTINCT CASE WHEN m.role = 'user'
+               AND length(trim(m.content)) >= 6 THEN lower(trim(m.content)) END)::text AS "learnerTurns",
+             COUNT(*) FILTER (WHERE m.role = 'assistant'
+               AND length(trim(m.content)) >= 6)::text AS "assistantTurns"
+           FROM public.chat_messages m
+           JOIN public.chat_conversations c ON c.id = m.conversation_id
+           JOIN public.users u ON u.id = c.user_id
+           WHERE c.id = :conversationId AND c.user_id = :userId
+             AND (m.created_at AT TIME ZONE COALESCE(u."timeZone", 'UTC'))::date =
+                 (NOW() AT TIME ZONE COALESCE(u."timeZone", 'UTC'))::date`,
+          { replacements: { conversationId, userId }, type: QueryTypes.SELECT },
+        );
+        if (Number(qualification[0]?.learnerTurns) >= 3 &&
+            Number(qualification[0]?.assistantTurns) >= 3) {
+          await recordVerifiedPointsAward(userId, {
+            activity: "ore",
+            meaningfulLearnerAiExchanges: 3,
+            referenceId: conversationId,
+          });
+        }
+      } catch (error) {
+        // A points service failure must never erase a completed conversation.
+        console.error("Unable to credit verified Ọ̀rẹ́ conversation points", error);
+      }
+    }
     const used = Number(reservation[0].used_count);
     res.setHeader("Cache-Control", "no-store");
     res.json({
