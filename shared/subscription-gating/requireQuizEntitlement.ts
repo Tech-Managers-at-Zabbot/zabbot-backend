@@ -1,6 +1,7 @@
 import { Request, Response, NextFunction } from "express";
 import Quizzes from "../entities/lesson-service-entities/quiz/quiz";
 import Lessons from "../entities/lesson-service-entities/lesson/lesson";
+import Contents from "../entities/lesson-service-entities/content/content";
 import Courses from "../entities/lesson-service-entities/course/course";
 import { isFreePreviewLesson } from "./freePreview";
 import { getUserEntitlement } from "./getUserEntitlement";
@@ -24,11 +25,15 @@ export async function requireQuizEntitlement(
     if (!quiz) {
       res.status(404).json({ code: "QUESTION_NOT_FOUND" }); return;
     }
-    // Questions without an approved lesson cannot be used to bypass gating.
-    if (!quiz.lessonId) {
+    // Some quiz questions are attached to lesson content rather than directly
+    // to a lesson. Resolve their canonical lesson through the stored content,
+    // never through an untrusted request parameter.
+    const content = quiz.contentId ? await Contents.findByPk(quiz.contentId) : null;
+    const lessonId = quiz.lessonId || content?.lessonId;
+    if (!lessonId || (quiz.lessonId && content && quiz.lessonId !== content.lessonId)) {
       res.status(403).json({ code: "LESSON_REQUIRED" }); return;
     }
-    const lesson = await Lessons.findByPk(quiz.lessonId);
+    const lesson = await Lessons.findByPk(lessonId);
     const course = lesson ? await Courses.findByPk(lesson.courseId) : null;
     if (!lesson || !course || !lesson.isActive || !course.isActive ||
         quiz.courseId !== lesson.courseId) {
