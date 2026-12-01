@@ -2,29 +2,55 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { decideQuizScoringMode } from "./quizScoringRules";
 
-test("correct first try earns one point when question has no history", () => {
-  assert.deepEqual(decideQuizScoringMode(false, [], true), {
-    practiceMode: false, firstAttemptAwardEligible: true, nextAttemptNumber: 1,
+test("first try correct earns one, but cannot be awarded twice", () => {
+  assert.deepEqual(decideQuizScoringMode(null, [], true), {
+    practiceMode: false, completed: false,
+    firstAttemptAwardEligible: true, nextAttemptNumber: 1, usedAttempts: 0,
   });
+  assert.equal(decideQuizScoringMode({ isCorrect: true }, [], true).firstAttemptAwardEligible, false);
 });
-test("incorrect first try and correct second try get no first-try award", () => {
-  assert.equal(decideQuizScoringMode(false, [], false).firstAttemptAwardEligible, false);
-  const second = decideQuizScoringMode(false, [{ isCorrect: false }], true);
-  assert.equal(second.firstAttemptAwardEligible, false);
-  assert.equal(second.nextAttemptNumber, 2);
+test("legacy incorrect is ONE attempt, never completed or eligible for new first-try points", () => {
+  const legacy = decideQuizScoringMode({ isCorrect: false }, [], false);
+  assert.equal(legacy.completed, false);
+  assert.equal(legacy.practiceMode, false);
+  assert.equal(legacy.usedAttempts, 1);
+  assert.equal(legacy.nextAttemptNumber, 2);
+  assert.equal(decideQuizScoringMode({ isCorrect: false }, [], true).firstAttemptAwardEligible, false);
 });
-test("existing historical answers are not recalculated", () => {
-  const attempt = decideQuizScoringMode(true, [], true);
-  assert.equal(attempt.practiceMode, true);
-  assert.equal(attempt.firstAttemptAwardEligible, false);
-  assert.equal(attempt.nextAttemptNumber, 0);
+test("historical wrong plus new attempt 2 allows third attempt, never premature answer reveal", () => {
+  const state = decideQuizScoringMode({ isCorrect: false }, [
+    { attemptNumber: 2, isCorrect: false },
+  ], false);
+  assert.equal(state.completed, false);
+  assert.equal(state.nextAttemptNumber, 3);
+  assert.equal(state.usedAttempts, 2);
 });
-test("three incorrect attempts or earlier correct attempt allow unscored practice", () => {
-  const retry = decideQuizScoringMode(false, [
-    { isCorrect: false }, { isCorrect: false }, { isCorrect: false },
+test("persisted attempt 1 isn't counted twice alongside legacy incorrect record", () => {
+  const state = decideQuizScoringMode({ isCorrect: false }, [
+    { attemptNumber: 1, isCorrect: false },
+    { attemptNumber: 2, isCorrect: false },
+  ], false);
+  assert.equal(state.usedAttempts, 2);
+  assert.equal(state.completed, false);
+  assert.equal(state.nextAttemptNumber, 3);
+});
+test("three exhausted attempts and any prior correct question allow unlimited no-point practice", () => {
+  const exhausted = decideQuizScoringMode({ isCorrect: false }, [
+    { attemptNumber: 1, isCorrect: false },
+    { attemptNumber: 2, isCorrect: false },
+    { attemptNumber: 3, isCorrect: false },
   ], true);
-  assert.equal(retry.practiceMode, true);
-  assert.equal(retry.firstAttemptAwardEligible, false);
-  assert.equal(retry.nextAttemptNumber, 3);
-  assert.equal(decideQuizScoringMode(false, [{ isCorrect: true }], true).practiceMode, true);
+  assert.equal(exhausted.practiceMode, true);
+  assert.equal(exhausted.firstAttemptAwardEligible, false);
+  assert.equal(exhausted.usedAttempts, 3);
+  assert.equal(decideQuizScoringMode(null, [
+    { attemptNumber: 1, isCorrect: true },
+  ], true).practiceMode, true);
+});
+test("second attempt correct is completed but earns zero", () => {
+  const state = decideQuizScoringMode(null, [
+    { attemptNumber: 1, isCorrect: false },
+  ], true);
+  assert.equal(state.firstAttemptAwardEligible, false);
+  assert.equal(state.nextAttemptNumber, 2);
 });
