@@ -1,5 +1,4 @@
 import express from "express";
-import { getMyPoints } from "../../../shared/leaderboard/pointsLedger.service";
 import { generalAuthFunction } from "../../../shared/middleware/authorization.middleware";
 import { leaderboardController } from "../controllers";
 
@@ -19,6 +18,7 @@ router.get("/my-points", generalAuthFunction, async (request: any, response) => 
       return;
     }
     const limit = Number(request.query.limit || 20);
+    const { getMyPoints } = await import("../../../shared/leaderboard/pointsLedger.service");
     const result = await getMyPoints(userId, limit);
     response.setHeader("Cache-Control", "no-store");
     response.json({ success: true, data: result });
