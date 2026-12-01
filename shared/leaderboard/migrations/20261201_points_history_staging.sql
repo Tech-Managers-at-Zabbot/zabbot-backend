@@ -41,4 +41,19 @@ CREATE INDEX IF NOT EXISTS points_history_user_date
 CREATE INDEX IF NOT EXISTS points_history_user_category
   ON public.points_history ("userId", "activityType");
 
+-- Persist quiz attempts server-side so refreshes, concurrent requests and later
+-- sessions cannot turn a later answer into a fabricated first attempt.
+CREATE TABLE IF NOT EXISTS public.quiz_question_attempts (
+  id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+  "userId" uuid NOT NULL REFERENCES public.users(id) ON DELETE RESTRICT,
+  "quizId" uuid NOT NULL REFERENCES public.quizzes(id) ON DELETE RESTRICT,
+  "attemptNumber" integer NOT NULL CHECK ("attemptNumber" BETWEEN 1 AND 3),
+  "userAnswer" text NOT NULL,
+  "isCorrect" boolean NOT NULL,
+  "attemptedAt" timestamptz NOT NULL DEFAULT now(),
+  UNIQUE ("userId", "quizId", "attemptNumber")
+);
+CREATE INDEX IF NOT EXISTS quiz_question_attempts_user_quiz
+  ON public.quiz_question_attempts ("userId", "quizId", "attemptedAt");
+
 COMMIT;
