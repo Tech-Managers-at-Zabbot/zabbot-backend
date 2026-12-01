@@ -31,6 +31,21 @@ router.get("/my-points", generalAuthFunction, async (request: any, response) => 
 });
 
 
+// Authorize the actual premium TTS generation BEFORE the Next server calls
+// Spitch. In particular, a login cookie alone does not grant premium Òwe.
+router.get("/owe-speech-access",
+  generalAuthFunction,
+  ...(process.env.ZABBOT_SUBSCRIPTION_GATING_ENFORCE === "true" ? [requirePremiumEntitlement] : []),
+  (request: any, response) => {
+    if (process.env.ZABBOT_POINTS_V1_ENFORCE !== "true") {
+      response.status(404).json({ code: "OWE_UNAVAILABLE" });
+      return;
+    }
+    response.setHeader("Cache-Control", "no-store");
+    response.status(200).json({ permitted: true });
+  },
+);
+
 // Internal-only attestation for completed Òwe audio generation. The browser
 // cannot synthesize the server-only HMAC required for this endpoint.
 router.post("/owe-speech-attestation", generalAuthFunction,
