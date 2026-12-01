@@ -1,3 +1,7 @@
+import { dailyGoalCreditDecision } from "./dailyGoalAchievementPolicy";
+import UserDailyGoals from "../../../../shared/entities/lesson-service-entities/userDailyGoals/userDailyGoals";
+import Users from "../../../../shared/entities/user-service-entities/users/users.entities";
+import { logVerifiedLearningActivity } from "../../../../shared/achievements/verifiedActivity";
 import wordForTheDayRepositories from "../../repositories/wordForTheDay.repository";
 import { errorUtilities, responseUtilities } from "../../../../shared/utilities";
 import { v4 } from 'uuid';
@@ -45,31 +49,61 @@ const getDailyGoalService = errorUtilities.withServiceErrorHandling(
 
 const completionOfDailyGoals = errorUtilities.withServiceErrorHandling(
     async (userId: string, goalId: string) => {
+        // The frontend calls this after the Word of the Day audio finishes.
+        // Enforce ownership and only today's local goal can be newly completed.
+        const user = await Users.findByPk(userId, { attributes: ["id", "timeZone"] });
+        if (!user) {
+            throw errorUtilities.createError("User not found", StatusCodes.NotFound);
+        }
 
-        const existingGoal = await userDailyGoalRepositories.getOne({ userId, id: goalId });
-
-        if (existingGoal && existingGoal.isCompleted) {
+        const existingGoal = await UserDailyGoals.findOne({ where: { userId, id: goalId } });
+        const decision = dailyGoalCreditDecision(existingGoal, user.timeZone || "UTC");
+        if (decision === "missing") {
+            throw errorUtilities.createError("Daily goal not found for this user", StatusCodes.NotFound);
+        }
+        if (decision === "already_complete") {
             return responseUtilities.handleServicesResponse(
                 StatusCodes.OK,
                 DailyGoalResponses.GOAL_ALREADY_COMPLETED,
                 existingGoal
             );
         }
+        if (decision === "wrong_day") {
+            throw errorUtilities.createError(
+                "Only today's Word of the Day goal can be completed",
+                StatusCodes.BadRequest
+            );
+        }
+        const now = new Date();
+        let today: string;
+        try {
+            const parts = new Intl.DateTimeFormat("en-US", {
+                timeZone: user.timeZone || "UTC",
+                year: "numeric", month: "2-digit", day: "2-digit"
+            }).formatToParts(now);
+            const values = Object.fromEntries(parts.map(part => [part.type, part.value]));
+            today = `${values.year}-${values.month}-${values.day}`;
+        } catch {
+            today = now.toISOString().slice(0, 10);
+        }
 
-        const goalUpdate = await userDailyGoalRepositories.updateOne(
-            {
-                userId, id: goalId
-            },
-            {
-                isCompleted: true,
-                percentageCompletion: 100
-            }
+        // Atomic false -> true transition. Concurrent submissions/replays
+        // cannot create multiple daily completions or milestone awards.
+        const [changed] = await UserDailyGoals.update(
+            { isCompleted: true, percentageCompletion: 100 },
+            { where: { id: goalId, userId, isCompleted: false, date: today } }
         );
-
+        const completedGoal = await UserDailyGoals.findOne({ where: { userId, id: goalId } });
+        if (changed === 1) {
+            // Reuse the server-side, per-local-day idempotent streak award.
+            // Do not undo a genuine goal completion if a separate award write fails.
+            await logVerifiedLearningActivity(userId).catch(error =>
+                console.error("Unable to credit completed Word of the Day learning activity", error));
+        }
         return responseUtilities.handleServicesResponse(
             StatusCodes.OK,
-            DailyGoalResponses.SUCCESSFUL_PROCESS,
-            goalUpdate
+            changed === 1 ? DailyGoalResponses.SUCCESSFUL_PROCESS : DailyGoalResponses.GOAL_ALREADY_COMPLETED,
+            completedGoal
         );
     })
 
