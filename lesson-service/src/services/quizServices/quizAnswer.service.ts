@@ -44,7 +44,7 @@ export async function submitVerifiedQuizAnswer(
     throw new Error("Server-controlled quiz scoring disabled");
   if (typeof questionId !== "string" ||
       !/^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/i.test(questionId) ||
-      typeof userAnswer !== "string" || !userAnswer.trim() || userAnswer.length > 2000)
+      typeof userAnswer !== "string" || !userAnswer.trim() || userAnswer.length > 255)
     throw new Error("Invalid quiz answer");
 
   let newlyCompleted = false;
