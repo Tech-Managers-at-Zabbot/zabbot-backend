@@ -27,6 +27,12 @@ test("historical membership eligibility has no current subscription status or en
   assert.match(PUBLIC_LEADERBOARD_ELIGIBILITY_SQL, /member."isBlocked" = FALSE/);
 });
 
+test("hidden accounts are excluded from every public leaderboard and rank query", () => {
+  assert.match(PUBLIC_LEADERBOARD_ELIGIBILITY_SQL, /l\."isVisible" = TRUE/);
+  assert.match(PUBLIC_LEADERBOARD_ELIGIBILITY_SQL, /member\.role IN \('user', 'admin'\)/);
+  assert.match(PUBLIC_LEADERBOARD_ELIGIBILITY_SQL, /checkout\.status IN \('success', 'trialing'\)/);
+});
+
 test("score mapping is accurate for all three tabs", () => {
   assert.equal(leaderboardScoreColumn("daily"), '"dailyScore"');
   assert.equal(leaderboardScoreColumn("weekly"), '"weeklyScore"');
