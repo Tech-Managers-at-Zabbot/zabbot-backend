@@ -245,11 +245,11 @@ const getUserLeaderboardPositionService =
     }>(
       `SELECT
          (SELECT COUNT(*) + 1 FROM public.user_leaderboard l
-           WHERE l."dailyScore" > :dailyScore AND ${PUBLIC_LEADERBOARD_ELIGIBILITY_SQL}) AS "dailyRank",
+           WHERE l."dailyScore" > :dailyScore AND l."dailyScore" > 0 AND ${PUBLIC_LEADERBOARD_ELIGIBILITY_SQL}) AS "dailyRank",
          (SELECT COUNT(*) + 1 FROM public.user_leaderboard l
-           WHERE l."weeklyScore" > :weeklyScore AND ${PUBLIC_LEADERBOARD_ELIGIBILITY_SQL}) AS "weeklyRank",
+           WHERE l."weeklyScore" > :weeklyScore AND l."weeklyScore" > 0 AND ${PUBLIC_LEADERBOARD_ELIGIBILITY_SQL}) AS "weeklyRank",
          (SELECT COUNT(*) + 1 FROM public.user_leaderboard l
-           WHERE l."allTimeScore" > :allTimeScore AND ${PUBLIC_LEADERBOARD_ELIGIBILITY_SQL}) AS "allTimeRank"
+           WHERE l."allTimeScore" > :allTimeScore AND l."allTimeScore" > 0 AND ${PUBLIC_LEADERBOARD_ELIGIBILITY_SQL}) AS "allTimeRank"
       `,
       {
         replacements: {
@@ -267,9 +267,9 @@ const getUserLeaderboardPositionService =
       { replacements: { userId }, type: QueryTypes.SELECT },
     );
     const eligible = eligibleRows[0]?.eligible === true;
-    const dailyRank = eligible ? Number(rankRows[0]?.dailyRank) : null;
-    const weeklyRank = eligible ? Number(rankRows[0]?.weeklyRank) : null;
-    const allTimeRank = eligible ? Number(rankRows[0]?.allTimeRank) : null;
+    const dailyRank = eligible && newUserLeaderboard.dailyScore > 0 ? Number(rankRows[0]?.dailyRank) : null;
+    const weeklyRank = eligible && newUserLeaderboard.weeklyScore > 0 ? Number(rankRows[0]?.weeklyRank) : null;
+    const allTimeRank = eligible && newUserLeaderboard.allTimeScore > 0 ? Number(rankRows[0]?.allTimeRank) : null;
 
     if (eligible) {
       await UserLeaderboard.update(
@@ -335,6 +335,7 @@ const getAllLeaderboardDataService = errorUtilities.withServiceErrorHandling(
               l."dailyScore", l."weeklyScore", l."allTimeScore"
          FROM public.user_leaderboard l
         WHERE ${PUBLIC_LEADERBOARD_ELIGIBILITY_SQL}
+          AND l."${scoreField}" > 0
         ORDER BY ${leaderboardScoreColumn(period)} DESC, l."userId" ASC
         LIMIT :limit`,
       {
