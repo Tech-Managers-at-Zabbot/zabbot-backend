@@ -1,3 +1,5 @@
+import Users from "../../../../shared/entities/user-service-entities/users/users.entities";
+import { publicLeaderboardName, syncLeaderboardNameAfterProfileEdit } from "../../../../shared/leaderboard/publicName";
 import { helperFunctions } from "../../utilities/index";
 import usersRepositories from "../../repositories/userRepositories/users.repositories";
 import {
@@ -50,17 +52,19 @@ const getAllUserCountService = errorUtilities.withServiceErrorHandling(
 
 const updateSingleUserService = errorUtilities.withServiceErrorHandling(
   async (userId: string, updateData: Record<string, any>) => {
+    const nameMayChange = updateData.firstName !== undefined || updateData.lastName !== undefined;
+    const previousUser = nameMayChange ? await Users.findByPk(userId) : null;
+    const previousName = previousUser
+      ? publicLeaderboardName(previousUser.firstName, previousUser.lastName)
+      : null;
     const userUpdate = await usersRepositories.updateOne(
       {
         id: userId,
       },
       updateData,
     );
-    if (updateData.firstName || updateData.lastName) {
-      await UserLeaderboard.update(
-        { username: `${updateData.firstName} ${updateData.lastName}` },
-        { where: { userId } },
-      );
+    if (userUpdate && previousName !== null) {
+      await syncLeaderboardNameAfterProfileEdit(userId, previousName);
     }
     return responseUtilities.handleServicesResponse(
       StatusCodes.OK,
