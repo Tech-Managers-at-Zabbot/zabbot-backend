@@ -5,26 +5,49 @@ import Quizzes from "../../../../shared/entities/lesson-service-entities/quiz/qu
 import { recordVerifiedPointsAward } from "../../../../shared/leaderboard/pointsLedger.service";
 import { logVerifiedLearningActivity } from "../../../../shared/achievements/verifiedActivity";
 
-/** Server decides correctness and authoritative attempt number. */
 const normalize = (answer: string) =>
   answer.normalize("NFD").replace(/[\u0300-\u036f]/g, "").trim().toLocaleLowerCase("en");
 
+function correctAnswerFor(quiz: Quizzes): string {
+  const answer = quiz.quizType === "FILL_IN_BLANK" ? quiz.correctAnswer : quiz.correctOption;
+  if (!answer?.trim()) throw new Error("Question is missing a server-side answer");
+  return answer;
+}
+function gradeAnswer(quiz: Quizzes, response: string): boolean {
+  const answer = correctAnswerFor(quiz);
+  return quiz.quizType === "FILL_IN_BLANK"
+    ? normalize(response) === normalize(answer)
+    : response === answer;
+}
+
+type QuizGradeResult = {
+  isCorrect: boolean;
+  attemptNumber: number;
+  pointsAwarded: number;
+  completed: boolean;
+  revealedAnswer: string | null;
+  practiceMode: boolean;
+};
+
+/**
+ * First three attempts remain the question's original learning round.
+ * After the first correct answer or third incorrect answer, practice is
+ * unlimited and awards ZERO points. Replays never accrue more points.
+ */
 export async function submitVerifiedQuizAnswer(
   userId: string,
   questionId: string,
   userAnswer: string,
-): Promise<{ isCorrect: boolean; attemptNumber: number; pointsAwarded: number; completed: boolean; revealedAnswer: string | null }> {
-  if (process.env.ZABBOT_POINTS_V1_ENFORCE !== "true") {
-    throw new Error("Server-controlled quiz scoring is disabled");
-  }
+): Promise<QuizGradeResult> {
+  if (process.env.ZABBOT_POINTS_V1_ENFORCE !== "true")
+    throw new Error("Server-controlled quiz scoring disabled");
   if (typeof questionId !== "string" ||
-      !/^[a-f0-9-]{36}$/i.test(questionId) ||
-      typeof userAnswer !== "string" || !userAnswer.trim() || userAnswer.length > 2000) {
+      !/^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/i.test(questionId) ||
+      typeof userAnswer !== "string" || !userAnswer.trim() || userAnswer.length > 2000)
     throw new Error("Invalid quiz answer");
-  }
+
   let newlyCompleted = false;
   const result = await users_service_db.transaction(async transaction => {
-    // This row lock serializes competing answers from multiple devices.
     const user = await Users.findByPk(userId, {
       transaction, lock: transaction.LOCK.UPDATE,
     });
@@ -32,101 +55,111 @@ export async function submitVerifiedQuizAnswer(
     const quiz = await Quizzes.findByPk(questionId, { transaction });
     if (!quiz) throw new Error("Question not found");
 
-    const past = await users_service_db.query<{
-      attemptNumber: number; isCorrect: boolean;
-    }>(
-      `SELECT "attemptNumber", "isCorrect"
-       FROM public.quiz_question_attempts
-       WHERE "userId" = :userId AND "quizId" = :questionId
-       ORDER BY "attemptNumber" ASC`,
+    const prior = await users_service_db.query<{ id: string; isCorrect: boolean }>(
+      `SELECT id, "isCorrect" FROM public.user_quiz_answers
+         WHERE "userId" = :userId AND "quizId" = :questionId FOR UPDATE`,
       { replacements: { userId, questionId }, transaction, type: QueryTypes.SELECT },
     );
-    if (past.some(item => item.isCorrect) || past.length >= 3) {
+    const attempts = await users_service_db.query<{ attemptNumber: number; isCorrect: boolean }>(
+      `SELECT "attemptNumber", "isCorrect" FROM public.quiz_question_attempts
+         WHERE "userId" = :userId AND "quizId" = :questionId
+         ORDER BY "attemptNumber"`,
+      { replacements: { userId, questionId }, transaction, type: QueryTypes.SELECT },
+    );
+
+    const wasComplete = prior.some(row => row.isCorrect) ||
+      attempts.some(row => row.isCorrect) || attempts.length >= 3;
+    const correct = gradeAnswer(quiz, userAnswer);
+
+    if (wasComplete || prior.length > 0) {
+      // Practice must remain available, but it must NOT earn a new first-try
+      // reward, overwrite a previously earned answer, or consume more scored
+      // attempts. Existing prior answers are treated as historical progress.
       return {
-        isCorrect: past.some(item => item.isCorrect),
-        attemptNumber: past.length,
+        isCorrect: correct,
+        attemptNumber: attempts.length,
         pointsAwarded: 0,
         completed: true,
-        revealedAnswer: null,
+        revealedAnswer: correct ? null : correctAnswerFor(quiz),
+        practiceMode: true,
       };
     }
-
-    const expected = quiz.quizType === "FILL_IN_BLANK" ? quiz.correctAnswer : quiz.correctOption;
-    if (typeof expected !== "string" || !expected.trim()) {
-      throw new Error("Question is missing a server-side answer");
-    }
-    const isCorrect = quiz.quizType === "FILL_IN_BLANK"
-      ? normalize(userAnswer) === normalize(expected)
-      : userAnswer === expected;
-    const attemptNumber = past.length + 1;
-
+    const attemptNumber = attempts.length + 1;
     await users_service_db.query(
       `INSERT INTO public.quiz_question_attempts
-         ("userId", "quizId", "attemptNumber", "userAnswer", "isCorrect", "attemptedAt")
-       VALUES (:userId, :questionId, :attemptNumber, :userAnswer, :isCorrect, NOW())`,
-      {
-        replacements: { userId, questionId, attemptNumber, userAnswer, isCorrect },
-        transaction,
-      },
+          ("userId", "quizId", "attemptNumber", "userAnswer", "isCorrect", "attemptedAt")
+        VALUES (:userId, :questionId, :attemptNumber, :userAnswer, :isCorrect, NOW())`,
+      { replacements: { userId, questionId, attemptNumber,
+          userAnswer, isCorrect: correct }, transaction },
     );
 
-    // Prevent retroactive first-try points on old questions that the learner
-    // answered before this ledger was introduced.
-    const historicalAnswers = await users_service_db.query<{ id: string }>(
-      `SELECT id FROM public.user_quiz_answers
-        WHERE "userId" = :userId AND "quizId" = :questionId LIMIT 1`,
-      { replacements: { userId, questionId }, transaction, type: QueryTypes.SELECT },
-    );
+    const completed = correct || attemptNumber >= 3;
     let pointsAwarded = 0;
-    if (attemptNumber === 1 && isCorrect && historicalAnswers.length === 0) {
-      // Same transaction as the persisted attempt: either both the attempt
-      // and points commit or both roll back.
-      const awarded = await recordVerifiedPointsAward(userId, {
+    if (attemptNumber === 1 && correct) {
+      const award = await recordVerifiedPointsAward(userId, {
         activity: "quiz", questionId, firstAttempt: true, correct: true,
       }, transaction);
-      pointsAwarded = awarded.points;
+      pointsAwarded = award.points;
     }
-    newlyCompleted = isCorrect || attemptNumber >= 3;
+
+    if (completed) {
+      // Reuse the preexisting unique (userId,quizId) progress record rather
+      // than replacing local lesson progress or inventing a second source.
+      await users_service_db.query(
+        `INSERT INTO public.user_quiz_answers
+          (id, "userId", "quizId", "courseId", "lessonId", "contentId",
+           "userAnswer", "isCorrect", "createdAt", "updatedAt")
+         VALUES (gen_random_uuid(), :userId, :questionId, :courseId,
+           :lessonId, :contentId, :userAnswer, :isCorrect, NOW(), NOW())
+         ON CONFLICT ("userId", "quizId") DO NOTHING`,
+        { replacements: {
+            userId, questionId, courseId: quiz.courseId,
+            lessonId: quiz.lessonId ?? null, contentId: quiz.contentId ?? null,
+            userAnswer, isCorrect: correct,
+          }, transaction },
+      );
+      newlyCompleted = true;
+    }
     return {
-      isCorrect, attemptNumber, pointsAwarded,
-      completed: isCorrect || attemptNumber >= 3,
-      revealedAnswer: !isCorrect && attemptNumber >= 3 ? expected : null,
+      isCorrect: correct, attemptNumber, pointsAwarded, completed,
+      revealedAnswer: !correct && completed ? correctAnswerFor(quiz) : null,
+      practiceMode: false,
     };
   });
-  // Achievement streaks are independent of scoring. A legitimately
-  // completed quiz can credit a streak even if its points award is zero.
-  // Do not credit a replayed/previously completed answer.
-  if (newlyCompleted) {
+  // A completed activity still contributes to a streak even if no points
+  // were awarded; historical practice must not repeatedly credit it.
+  if (newlyCompleted)
     await logVerifiedLearningActivity(userId).catch(error =>
       console.error("Unable to credit verified quiz learning streak", error));
-  }
   return result;
 }
 
-/** Read-only authenticated view of previously recorded attempts.
- * Never reveal an answer before the third unsuccessful attempt.
- */
 export async function getVerifiedQuizAttemptStatus(userId: string, questionId: string) {
-  if (process.env.ZABBOT_POINTS_V1_ENFORCE !== "true") {
-    throw new Error("Server-graded quiz scoring is disabled");
-  }
-  if (!/^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/i.test(questionId)) {
+  if (process.env.ZABBOT_POINTS_V1_ENFORCE !== "true")
+    throw new Error("Server-controlled quiz scoring disabled");
+  if (!/^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/i.test(questionId))
     throw new Error("Invalid quiz question");
-  }
   const quiz = await Quizzes.findByPk(questionId);
   if (!quiz) throw new Error("Quiz question not found");
-  const rows = await users_service_db.query<{ attemptNumber: number; isCorrect: boolean }>(
-    `SELECT "attemptNumber", "isCorrect"
-       FROM public.quiz_question_attempts
-      WHERE "userId" = :userId AND "quizId" = :questionId
-      ORDER BY "attemptNumber" ASC LIMIT 3`,
-    { replacements: { userId, questionId }, type: QueryTypes.SELECT },
-  );
-  const isCorrect = rows.some(row => row.isCorrect);
-  const attemptNumber = rows.length;
-  const completed = isCorrect || attemptNumber >= 3;
-  const revealedAnswer = !isCorrect && completed
-    ? (quiz.quizType === "FILL_IN_BLANK" ? quiz.correctAnswer : quiz.correctOption) || null
-    : null;
-  return { attemptNumber, isCorrect, completed, revealedAnswer };
+  const [attempts, prior] = await Promise.all([
+    users_service_db.query<{ attemptNumber: number; isCorrect: boolean }>(
+      `SELECT "attemptNumber", "isCorrect" FROM public.quiz_question_attempts
+       WHERE "userId" = :userId AND "quizId" = :questionId
+       ORDER BY "attemptNumber" LIMIT 3`,
+      { replacements: { userId, questionId }, type: QueryTypes.SELECT },
+    ),
+    users_service_db.query<{ isCorrect: boolean }>(
+      `SELECT "isCorrect" FROM public.user_quiz_answers
+       WHERE "userId" = :userId AND "quizId" = :questionId LIMIT 1`,
+      { replacements: { userId, questionId }, type: QueryTypes.SELECT },
+    ),
+  ]);
+  const isCorrect = attempts.some(a => a.isCorrect) || prior.some(a => a.isCorrect);
+  const attemptNumber = attempts.length;
+  const completed = isCorrect || attemptNumber >= 3 || prior.length > 0;
+  const practiceMode = completed;
+  return {
+    attemptNumber, isCorrect, completed, practiceMode,
+    revealedAnswer: !isCorrect && completed ? correctAnswerFor(quiz) : null,
+  };
 }
