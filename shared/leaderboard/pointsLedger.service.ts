@@ -104,7 +104,7 @@ export async function recordVerifiedPointsAward(
 }
 
 /** Read-only, authenticated caller must use its JWT userId. */
-export async function getMyPoints(userId: string, limit = 20) {
+export async function getMyPoints(userId: string, limit = 20, offset = 0) {
   const user = await Users.findByPk(userId, { attributes: ["id", "timeZone"] });
   if (!user) throw new Error("Learner does not exist");
   const zone = user.timeZone || "UTC";
@@ -129,8 +129,12 @@ export async function getMyPoints(userId: string, limit = 20) {
        FROM public.points_history
       WHERE "userId" = :userId
       ORDER BY "awardedAt" DESC, id DESC
-      LIMIT :limit`,
-    { replacements: { userId, limit: Math.max(1, Math.min(100, Math.floor(limit) || 20)) }, type: QueryTypes.SELECT },
+      LIMIT :limit OFFSET :offset`,
+    { replacements: {
+        userId,
+        limit: Math.max(1, Math.min(100, Math.floor(limit) || 20)),
+        offset: Math.max(0, Math.min(100000, Math.floor(offset) || 0)),
+      }, type: QueryTypes.SELECT },
   );
   const aggregate = await users_service_db.query<{
     activityType: string; points: string;
@@ -153,9 +157,21 @@ export async function getMyPoints(userId: string, limit = 20) {
      FROM public.points_history WHERE "userId" = :userId`,
     { replacements: { userId, today, week: mondayKey }, type: QueryTypes.SELECT },
   );
+  const countRows = await users_service_db.query<{ total: string }>(
+    `SELECT COUNT(*)::text AS total FROM public.points_history
+      WHERE "userId" = :userId`,
+    { replacements: { userId }, type: QueryTypes.SELECT },
+  );
+  const totalHistory = Number(countRows[0]?.total || 0);
+  const safeLimit = Math.max(1, Math.min(100, Math.floor(limit) || 20));
+  const safeOffset = Math.max(0, Math.min(100000, Math.floor(offset) || 0));
+  const nextOffset = safeOffset + records.length < totalHistory
+    ? safeOffset + records.length : null;
   const allTime = Number(previous[0]?.allTimeScore || 0);
   const itemizedAllTime = Number(periods[0]?.itemizedAllTime || 0);
   return {
+    totalHistory,
+    nextOffset,
     today: Number(periods[0]?.today || 0),
     week: Number(periods[0]?.week || 0),
     allTime,
