@@ -20,7 +20,16 @@ const getUserDailyGoals = errorUtilities.withControllerErrorHandling(
 const completeDailyGoalController = errorUtilities.withControllerErrorHandling(
     async (request: Request, response: Response) => {
         const { userId, goalId } = request.params;
-        const updateDailyGoal = await dailyGoalsServices.completionOfDailyGoals(userId, goalId)
+        const authenticatedUserId = (request as Request & {
+            user?: { userId?: string };
+        }).user?.userId;
+        if (!authenticatedUserId) {
+            return response.status(401).json({ message: "Authentication required" });
+        }
+        if (authenticatedUserId !== userId) {
+            return response.status(403).json({ message: "Cannot complete another learner's daily goal" });
+        }
+        const updateDailyGoal = await dailyGoalsServices.completionOfDailyGoals(authenticatedUserId, goalId)
         return responseUtilities.responseHandler(
             response,
             updateDailyGoal.message,
