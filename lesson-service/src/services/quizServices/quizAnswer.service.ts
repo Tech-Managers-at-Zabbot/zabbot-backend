@@ -102,3 +102,31 @@ export async function submitVerifiedQuizAnswer(
   }
   return result;
 }
+
+/** Read-only authenticated view of previously recorded attempts.
+ * Never reveal an answer before the third unsuccessful attempt.
+ */
+export async function getVerifiedQuizAttemptStatus(userId: string, questionId: string) {
+  if (process.env.ZABBOT_POINTS_V1_ENFORCE !== "true") {
+    throw new Error("Server-graded quiz scoring is disabled");
+  }
+  if (!/^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/i.test(questionId)) {
+    throw new Error("Invalid quiz question");
+  }
+  const quiz = await Quizzes.findByPk(questionId);
+  if (!quiz) throw new Error("Quiz question not found");
+  const rows = await users_service_db.query<{ attemptNumber: number; isCorrect: boolean }>(
+    `SELECT "attemptNumber", "isCorrect"
+       FROM public.quiz_question_attempts
+      WHERE "userId" = :userId AND "quizId" = :questionId
+      ORDER BY "attemptNumber" ASC LIMIT 3`,
+    { replacements: { userId, questionId }, type: QueryTypes.SELECT },
+  );
+  const isCorrect = rows.some(row => row.isCorrect);
+  const attemptNumber = rows.length;
+  const completed = isCorrect || attemptNumber >= 3;
+  const revealedAnswer = !isCorrect && completed
+    ? (quiz.quizType === "FILL_IN_BLANK" ? quiz.correctAnswer : quiz.correctOption) || null
+    : null;
+  return { attemptNumber, isCorrect, completed, revealedAnswer };
+}
