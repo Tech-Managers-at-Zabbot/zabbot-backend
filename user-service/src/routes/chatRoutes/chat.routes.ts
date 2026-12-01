@@ -1,4 +1,4 @@
-import { logVerifiedLearningActivity } from "../../services/userServices/streak.service";
+import { logVerifiedLearningActivity } from "../../../../shared/achievements/verifiedActivity";
 import express, { Request, Response } from "express";
 import { randomUUID } from "crypto";
 import { QueryTypes } from "sequelize";
