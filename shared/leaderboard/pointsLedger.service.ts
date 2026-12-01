@@ -87,12 +87,12 @@ export async function recordVerifiedPointsAward(
             WHEN user_leaderboard."lastUpdatedWeek"::date > CAST(:week AS date)
             THEN user_leaderboard."weeklyScore" ELSE :points END,
          "allTimeScore" = user_leaderboard."allTimeScore" + :points,
-         "lastUpdatedDate" = CAST(:day AS date),
-         "lastUpdatedWeek" = CAST(:week AS date),
-         "dayStartDate" = CAST(:day AS date),
-         "weekStartDate" = CAST(:week AS date),
-         "lastUpdated" = :now,
-         "updatedAt" = :now
+         "lastUpdatedDate" = GREATEST(user_leaderboard."lastUpdatedDate"::date, CAST(:day AS date)),
+         "lastUpdatedWeek" = GREATEST(user_leaderboard."lastUpdatedWeek"::date, CAST(:week AS date)),
+         "dayStartDate" = GREATEST(user_leaderboard."dayStartDate"::date, CAST(:day AS date)),
+         "weekStartDate" = GREATEST(user_leaderboard."weekStartDate"::date, CAST(:week AS date)),
+         "lastUpdated" = GREATEST(user_leaderboard."lastUpdated", :now),
+         "updatedAt" = NOW()
        RETURNING id`,
       {
         replacements: {
