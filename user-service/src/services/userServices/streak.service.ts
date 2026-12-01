@@ -1,76 +1,62 @@
+import Users from "../../../../shared/entities/user-service-entities/users/users.entities";
 import usersRepositories from "../../repositories/userRepositories/users.repositories";
+import { nextStreak } from "./streakProgress";
 import { errorUtilities, responseUtilities } from "../../../../shared/utilities";
 import { StatusCodes } from "../../../../shared/statusCodes/statusCodes.responses";
 import { GeneralResponses } from "../../responses/generalResponses/general.responses";
 
-const STREAK_MILESTONES = [1, 7, 14, 30];
-
-const toDateString = (date: Date, timeZone: string) =>
-  new Intl.DateTimeFormat("en-CA", { timeZone }).format(date);
-
-const computeBadges = (longestStreak: number) =>
-  STREAK_MILESTONES.filter((m) => longestStreak >= m).length;
-
-export const logStreak = async (userId: string): Promise<void> => {
-  const user = await usersRepositories.getOne({ id: userId }, [
-    "id",
-    "currentStreak",
-    "longestStreak",
-    "lastStreakDate",
-    "timeZone",
-  ]);
-
-  if (!user) return;
-
-  const timeZone = (user as any).timeZone || "UTC";
-  const now = new Date();
-  const todayStr = toDateString(now, timeZone);
-
-  if ((user as any).lastStreakDate) {
-    const lastStr = toDateString(new Date((user as any).lastStreakDate), timeZone);
-    if (lastStr === todayStr) return;
-
-    const yesterday = new Date(now);
-    yesterday.setDate(yesterday.getDate() - 1);
-    const yesterdayStr = toDateString(yesterday, timeZone);
-
-    const newStreak = lastStr === yesterdayStr ? (user as any).currentStreak + 1 : 1;
-    const longestStreak = Math.max((user as any).longestStreak ?? 0, newStreak);
-
-    await usersRepositories.updateOne({ id: userId }, {
-      currentStreak: newStreak,
-      longestStreak,
-      lastStreakDate: now,
-      badges: computeBadges(longestStreak),
+/**
+ * ONLY call from successful SERVER learning events (lesson completion, scored
+ * quiz, completed Pàrà assessment, or completed AI conversation).
+ * Never call this from a page visit or a client-side streak claim.
+ */
+export async function logVerifiedLearningActivity(userId: string): Promise<void> {
+  if (!Users.sequelize) throw new Error("Users database unavailable");
+  await Users.sequelize.transaction(async transaction => {
+    const user = await Users.findByPk(userId, {
+      transaction,
+      lock: transaction.LOCK.UPDATE,
     });
-  } else {
-    const longestStreak = Math.max((user as any).longestStreak ?? 0, 1);
-    await usersRepositories.updateOne({ id: userId }, {
-      currentStreak: 1,
-      longestStreak,
-      lastStreakDate: now,
-      badges: computeBadges(longestStreak),
-    });
-  }
-};
+    if (!user) return;
+    const now = new Date();
+    const timeZone = user.timeZone || "UTC";
+    let streak;
+    try {
+      streak = nextStreak({
+        currentStreak: user.currentStreak || 0,
+        longestStreak: user.longestStreak || 0,
+        lastStreakDate: user.lastStreakDate ?? null,
+      }, now, timeZone);
+    } catch (error) {
+      // A legacy invalid timezone must not permanently prevent learning credit.
+      streak = nextStreak({
+        currentStreak: user.currentStreak || 0,
+        longestStreak: user.longestStreak || 0,
+        lastStreakDate: user.lastStreakDate ?? null,
+      }, now, "UTC");
+    }
+    const changes: Record<string, unknown> = {};
+    if (!user.firstVerifiedActivityAt) changes.firstVerifiedActivityAt = now;
+    if (streak) {
+      Object.assign(changes, streak, { lastStreakDate: now });
+    }
+    if (Object.keys(changes).length) await user.update(changes, { transaction });
+  });
+}
 
+/** Legacy route is deliberately read-only: a browser request is not learning. */
 const logStreakService = errorUtilities.withServiceErrorHandling(
   async (userId: string) => {
-    await logStreak(userId);
-
     const user = await usersRepositories.getOne({ id: userId }, [
-      "currentStreak",
-      "longestStreak",
-      "lastStreakDate",
-      "badges",
+      "currentStreak", "longestStreak", "lastStreakDate", "badges",
+      "firstVerifiedActivityAt",
     ]);
-
     return responseUtilities.handleServicesResponse(
       StatusCodes.OK,
       GeneralResponses.PROCESS_SUCCESSFUL,
-      user
+      user,
     );
-  }
+  },
 );
 
 export default { logStreakService };
