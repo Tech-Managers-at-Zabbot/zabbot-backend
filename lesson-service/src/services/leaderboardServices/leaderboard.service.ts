@@ -1,4 +1,5 @@
 import { logVerifiedLearningActivity } from "../../../../shared/achievements/verifiedActivity";
+import { localDay } from "../../../../shared/achievements/streakProgress";
 import {
   errorUtilities,
   responseUtilities,
@@ -214,6 +215,7 @@ const getUserLeaderboardPositionService =
       ? new Date(userLeaderboard.lastUpdatedWeek).getTime()
       : 0;
 
+    if (process.env.ZABBOT_POINTS_V1_ENFORCE !== "true") {
     if (storedDayStart < dayStart.getTime()) {
       updatedData.dailyScore = 0;
       updatedData.dailyWordsListened = 0;
@@ -232,9 +234,36 @@ const getUserLeaderboardPositionService =
       await UserLeaderboard.update(updatedData, { where: { userId } });
     }
 
+    }
     const newUserLeaderboard: any = await UserLeaderboard.findOne({
       where: { userId },
     });
+
+    const pointsV1 = process.env.ZABBOT_POINTS_V1_ENFORCE === "true";
+    const learner = pointsV1 ? await Users.findByPk(userId) : null;
+    const zone = learner?.timeZone || "UTC";
+    const learnerToday = pointsV1 ? localDay(now, zone) : "";
+    const localToday = learnerToday ? new Date(learnerToday + "T00:00:00.000Z") : null;
+    const mondayLocal = localToday ? new Date(localToday) : null;
+    if (mondayLocal && localToday) {
+      mondayLocal.setUTCDate(mondayLocal.getUTCDate() - ((mondayLocal.getUTCDay() + 6) % 7));
+    }
+    const localWeekKey = mondayLocal?.toISOString().slice(0, 10);
+    const effectiveDaily = pointsV1 &&
+      new Date(newUserLeaderboard.lastUpdatedDate).toISOString().slice(0, 10) !== learnerToday
+      ? 0 : newUserLeaderboard.dailyScore;
+    const effectiveWeekly = pointsV1 &&
+      new Date(newUserLeaderboard.lastUpdatedWeek).toISOString().slice(0, 10) !== localWeekKey
+      ? 0 : newUserLeaderboard.weeklyScore;
+
+    const dailyPeriodCondition = pointsV1
+      ? `AND (l."lastUpdatedDate" AT TIME ZONE 'UTC')::date =
+           (NOW() AT TIME ZONE COALESCE(NULLIF(score_user."timeZone", ''), 'UTC'))::date`
+      : "";
+    const weeklyPeriodCondition = pointsV1
+      ? `AND (l."lastUpdatedWeek" AT TIME ZONE 'UTC')::date =
+           DATE_TRUNC('week', NOW() AT TIME ZONE COALESCE(NULLIF(score_user."timeZone", ''), 'UTC'))::date`
+      : "";
 
     // Public rank reflects only learners who have ever completed a qualifying
     // subscription/trial checkout; preserve existing scores and all-time history.
@@ -244,17 +273,17 @@ const getUserLeaderboardPositionService =
       allTimeRank: number | string;
     }>(
       `SELECT
-         (SELECT COUNT(*) + 1 FROM public.user_leaderboard l
-           WHERE l."dailyScore" > :dailyScore AND l."dailyScore" > 0 AND ${PUBLIC_LEADERBOARD_ELIGIBILITY_SQL}) AS "dailyRank",
-         (SELECT COUNT(*) + 1 FROM public.user_leaderboard l
-           WHERE l."weeklyScore" > :weeklyScore AND l."weeklyScore" > 0 AND ${PUBLIC_LEADERBOARD_ELIGIBILITY_SQL}) AS "weeklyRank",
-         (SELECT COUNT(*) + 1 FROM public.user_leaderboard l
+         (SELECT COUNT(*) + 1 FROM public.user_leaderboard l JOIN public.users score_user ON score_user.id = l."userId"
+           WHERE l."dailyScore" > :dailyScore AND l."dailyScore" > 0 AND ${PUBLIC_LEADERBOARD_ELIGIBILITY_SQL} ${dailyPeriodCondition}) AS "dailyRank",
+         (SELECT COUNT(*) + 1 FROM public.user_leaderboard l JOIN public.users score_user ON score_user.id = l."userId"
+           WHERE l."weeklyScore" > :weeklyScore AND l."weeklyScore" > 0 AND ${PUBLIC_LEADERBOARD_ELIGIBILITY_SQL} ${weeklyPeriodCondition}) AS "weeklyRank",
+         (SELECT COUNT(*) + 1 FROM public.user_leaderboard l JOIN public.users score_user ON score_user.id = l."userId"
            WHERE l."allTimeScore" > :allTimeScore AND l."allTimeScore" > 0 AND ${PUBLIC_LEADERBOARD_ELIGIBILITY_SQL}) AS "allTimeRank"
       `,
       {
         replacements: {
-          dailyScore: newUserLeaderboard.dailyScore,
-          weeklyScore: newUserLeaderboard.weeklyScore,
+          dailyScore: effectiveDaily,
+          weeklyScore: effectiveWeekly,
           allTimeScore: newUserLeaderboard.allTimeScore,
         },
         type: QueryTypes.SELECT,
@@ -267,8 +296,8 @@ const getUserLeaderboardPositionService =
       { replacements: { userId }, type: QueryTypes.SELECT },
     );
     const eligible = eligibleRows[0]?.eligible === true;
-    const dailyRank = eligible && newUserLeaderboard.dailyScore > 0 ? Number(rankRows[0]?.dailyRank) : null;
-    const weeklyRank = eligible && newUserLeaderboard.weeklyScore > 0 ? Number(rankRows[0]?.weeklyRank) : null;
+    const dailyRank = eligible && effectiveDaily > 0 ? Number(rankRows[0]?.dailyRank) : null;
+    const weeklyRank = eligible && effectiveWeekly > 0 ? Number(rankRows[0]?.weeklyRank) : null;
     const allTimeRank = eligible && newUserLeaderboard.allTimeScore > 0 ? Number(rankRows[0]?.allTimeRank) : null;
 
     if (eligible) {
@@ -286,8 +315,8 @@ const getUserLeaderboardPositionService =
         dailyRank,
         weeklyRank,
         allTimeRank,
-        dailyScore: newUserLeaderboard.dailyScore,
-        weeklyScore: newUserLeaderboard.weeklyScore,
+        dailyScore: effectiveDaily,
+        weeklyScore: effectiveWeekly,
         allTimeScore: newUserLeaderboard.allTimeScore,
         quizzesCompleted: newUserLeaderboard.quizzesCompleted,
         quizzesCorrect: newUserLeaderboard.quizzesCorrect,
