@@ -4,6 +4,8 @@ import { users_service_db } from "../config/databases";
 import { checkedAlertUserId, isEligibleAdminAlertUser } from "../shared/admin-alerts/workerUser";
 import Transactions from "../shared/entities/payment-service-entities/transactions/transactions";
 import UserSubscriptions from "../shared/entities/payment-service-entities/subscriptions/userSubscriptions";
+import UserLeaderboard from "../shared/entities/user-service-entities/leaderboard/leaderboard.entities";
+import { publicLeaderboardName } from "../shared/leaderboard/publicName";
 import nodemailerService from "../notification-service/src/services/nodemailerService";
 import { isNewCompletedCheckout, retrySeconds } from "../shared/admin-alerts/alertPolicy";
 
@@ -20,9 +22,10 @@ interface AlertUser {
 
 interface AlertRow {
   event_key: string;
-  event_type: "registration" | "subscription";
+  event_type: "registration" | "subscription" | "name_change";
   user_id: string;
   reference_id: string | null;
+  payload: { oldName?: string; newName?: string } | null;
   attempts: number;
   created_at: Date | string;
 }
@@ -47,7 +50,7 @@ async function claimAlerts(): Promise<AlertRow[]> {
         SET status = 'processing', locked_at = now(), attempts = attempts + 1
        FROM due
       WHERE o.event_key = due.event_key
-     RETURNING o.event_key, o.event_type, o.user_id, o.reference_id,
+     RETURNING o.event_key, o.event_type, o.user_id, o.reference_id, o.payload,
                o.attempts, o.created_at`,
     { type: QueryTypes.SELECT },
   );
@@ -71,28 +74,32 @@ async function sendAlert(row: AlertRow): Promise<void> {
     },
   );
   const user = users[0];
-  if (!isEligibleAdminAlertUser(user)) {
+  if (!isEligibleAdminAlertUser(user) &&
+      !(row.event_type === "name_change" && user?.role === "admin" && user.isVerified === true)) {
     throw new Error(
       user ? `Admin alert user has unexpected role: ${String(user.role)}`
            : `Admin alert user not found for outbox user ID: ${userId}`,
     );
   }
-  const name = [user.firstName, user.lastName].filter(Boolean).join(" ");
+  const name = publicLeaderboardName(user.firstName, user.lastName);
   const timestamp = new Date(row.created_at).toISOString();
   let subject: string;
   let text: string;
   if (row.event_type === "registration") {
     if (!user.isVerified) throw new Error("Registration is not yet verified");
+    const leaderboard = await UserLeaderboard.findOne({ where: { userId } });
+    const leaderboardName = leaderboard?.username || name;
     subject = "Zabbot | New User Registered";
     text = [
       "A new user has registered on Zabbot.",
       `Name: ${name}`,
+      `Leaderboard name: ${leaderboardName}`,
       `Email: ${user.email}`,
       `Method: ${user.registerMethod}`,
       `User ID: ${user.id}`,
       `Verified at: ${user.verifiedAt ? new Date(user.verifiedAt).toISOString() : timestamp}`,
     ].join("\n");
-  } else {
+  } else if (row.event_type === "subscription") {
     if (!row.reference_id) throw new Error("Subscription event has no transaction ID");
     const txn = await Transactions.findByPk(row.reference_id);
     if (!txn || txn.userId !== user.id || !isNewCompletedCheckout(txn)) {
@@ -117,6 +124,26 @@ async function sendAlert(row: AlertRow): Promise<void> {
       `Stripe checkout: ${txn.gatewayTransactionId ?? "N/A"}`,
       `Recorded at (UTC): ${timestamp}`,
     ].join("\n");
+  } else if (row.event_type === "name_change") {
+    const before = row.payload?.oldName;
+    const after = row.payload?.newName;
+    if (typeof before !== "string" || typeof after !== "string" ||
+        before === after || after.length > 500 || before.length > 500) {
+      throw new Error("Invalid name change event snapshot");
+    }
+    const safe = (value: string) => value.replace(/[\r\n\t]/g, " ");
+    subject = "Zabbot | Leaderboard Name Changed";
+    text = [
+      "A Zabbot learner changed their public leaderboard name.",
+      `Previous leaderboard name: ${safe(before)}`,
+      `New leaderboard name: ${safe(after)}`,
+      `Email: ${user.email}`,
+      `User ID: ${user.id}`,
+      `Recorded at (UTC): ${timestamp}`,
+      "Review this name for appropriateness. Hide the user using leaderboard moderation if needed.",
+    ].join("\n");
+  } else {
+    throw new Error("Unknown admin alert event type");
   }
   if (!process.env.SENDGRID_FROM_EMAIL) {
     throw new Error("SENDGRID_FROM_EMAIL not configured");
