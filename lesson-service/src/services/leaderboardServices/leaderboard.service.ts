@@ -299,7 +299,9 @@ const getAllLeaderboardDataService = errorUtilities.withServiceErrorHandling(
   async (period: "daily" | "weekly" | "allTime", limit: number = 50) => {
     const { now, dayStart, weekStart } = getUTCBoundaries();
 
-    // Reset stale daily/weekly scores using the same UTC boundaries
+    // Legacy mode retains UTC reset behavior. Under learner-local v1,
+    // NEVER globally zero a learner's scores at someone else's midnight.
+    if (process.env.ZABBOT_POINTS_V1_ENFORCE !== "true") {
     await UserLeaderboard.update(
       {
         dailyScore: 0,
@@ -314,6 +316,7 @@ const getAllLeaderboardDataService = errorUtilities.withServiceErrorHandling(
       { weeklyScore: 0, lastUpdatedWeek: weekStart, lastUpdated: now },
       { where: { lastUpdatedWeek: { [Op.lt]: weekStart } } as any },
     );
+    }
 
     const scoreField =
       period === "daily"
@@ -321,6 +324,18 @@ const getAllLeaderboardDataService = errorUtilities.withServiceErrorHandling(
         : period === "weekly"
           ? "weeklyScore"
           : "allTimeScore";
+
+    // In v1, only users whose score period matches THEIR local calendar
+    // day/week are eligible for the corresponding leaderboard tab.
+    const localPeriodFilter = process.env.ZABBOT_POINTS_V1_ENFORCE !== "true"
+      ? ""
+      : period === "daily"
+        ? `AND (l."lastUpdatedDate" AT TIME ZONE 'UTC')::date =
+             (NOW() AT TIME ZONE COALESCE(NULLIF(score_user."timeZone", ''), 'UTC'))::date`
+        : period === "weekly"
+          ? `AND (l."lastUpdatedWeek" AT TIME ZONE 'UTC')::date =
+               DATE_TRUNC('week', NOW() AT TIME ZONE COALESCE(NULLIF(score_user."timeZone", ''), 'UTC'))::date`
+          : "";
 
     const leaderboard = await UserLeaderboard.sequelize!.query<{
       id: string;
@@ -334,8 +349,10 @@ const getAllLeaderboardDataService = errorUtilities.withServiceErrorHandling(
       `SELECT l.id, l."userId", l.username, l.avatar,
               l."dailyScore", l."weeklyScore", l."allTimeScore"
          FROM public.user_leaderboard l
+         JOIN public.users score_user ON score_user.id = l."userId"
         WHERE ${PUBLIC_LEADERBOARD_ELIGIBILITY_SQL}
           AND l."${scoreField}" > 0
+          ${localPeriodFilter}
         ORDER BY ${leaderboardScoreColumn(period)} DESC, l."userId" ASC
         LIMIT :limit`,
       {
