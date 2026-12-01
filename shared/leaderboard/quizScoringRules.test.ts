@@ -8,6 +8,7 @@ test("first try correct earns one, but cannot be awarded twice", () => {
     firstAttemptAwardEligible: true, nextAttemptNumber: 1, usedAttempts: 0,
   });
   assert.equal(decideQuizScoringMode({ isCorrect: true }, [], true).firstAttemptAwardEligible, false);
+  assert.equal(decideQuizScoringMode({ isCorrect: true }, [], true).usedAttempts, 1);
 });
 test("legacy incorrect is ONE attempt, never completed or eligible for new first-try points", () => {
   const legacy = decideQuizScoringMode({ isCorrect: false }, [], false);
