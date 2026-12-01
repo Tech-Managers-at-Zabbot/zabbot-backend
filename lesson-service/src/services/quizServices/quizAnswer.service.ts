@@ -71,6 +71,10 @@ export async function submitVerifiedQuizAnswer(
     const correct = gradeAnswer(quiz, userAnswer);
     const scoring = decideQuizScoringMode(prior.length > 0, attempts, correct);
     if (scoring.practiceMode) {
+      // A correct practice answer is a valid learning action for today's
+      // achievement streak, even though it earns ZERO leaderboard points.
+      // The existing streak service independently deduplicates local days.
+      newlyCompleted = correct;
       // Practice must remain available, but it must NOT earn a new first-try
       // reward, overwrite a previously earned answer, or consume more scored
       // attempts. Existing prior answers are treated as historical progress.
