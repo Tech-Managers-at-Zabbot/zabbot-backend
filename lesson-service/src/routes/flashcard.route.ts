@@ -70,7 +70,7 @@ router.post("/points-sessions/:sessionId/reveal",
       const userId = request.user?.userId;
       if (!userId) { response.status(401).json({ message: "Login required" }); return; }
       const { recordFlashcardReveal } = await import("../services/flashcardServices/flashcardPoints.service");
-      const result = await recordFlashcardReveal(userId, request.params.sessionId, request.body?.flashcardId);
+      const result = await recordFlashcardReveal(userId, request.params.sessionId, request.body?.flashcardId, request.body?.studyTicket);
       response.setHeader("Cache-Control", "no-store");
       response.json({ data: result });
     } catch (error) {
