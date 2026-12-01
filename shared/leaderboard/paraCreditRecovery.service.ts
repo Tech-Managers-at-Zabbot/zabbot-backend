@@ -60,6 +60,21 @@ async function reconcileOne(userId: string, pending: PendingPara): Promise<boole
   }
 }
 
+export async function creditScoredParaAttempt(
+  userId: string, referenceId: string,
+): Promise<"processed" | "pending"> {
+  await stageVerifiedParaCredit(userId, referenceId);
+  const rows = await users_service_db.query<PendingPara>(
+    `SELECT id, "activityReference", "scoredAt", "learnerTimeZone"
+       FROM public.points_para_pending
+      WHERE "userId" = :userId AND "activityReference" = :referenceId
+        AND "state" = 'pending' LIMIT 1`,
+    { replacements: { userId, referenceId }, type: QueryTypes.SELECT },
+  );
+  if (!rows.length) return "processed";
+  return await reconcileOne(userId, rows[0]) ? "processed" : "pending";
+}
+
 /** All queried rows must belong to authenticated user; no caller-controlled
  * evidence or reference ID can create a points credit.
  */
