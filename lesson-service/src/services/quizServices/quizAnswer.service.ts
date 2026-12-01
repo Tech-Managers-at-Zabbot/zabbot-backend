@@ -56,8 +56,8 @@ export async function submitVerifiedQuizAnswer(
     const quiz = await Quizzes.findByPk(questionId, { transaction });
     if (!quiz) throw new Error("Question not found");
 
-    const prior = await users_service_db.query<{ id: string; isCorrect: boolean }>(
-      `SELECT id, "isCorrect" FROM public.user_quiz_answers
+    const prior = await users_service_db.query<{ id: string; isCorrect: boolean; userAnswer: string; createdAt: Date }>(
+      `SELECT id, "isCorrect", "userAnswer", "createdAt" FROM public.user_quiz_answers
          WHERE "userId" = :userId AND "quizId" = :questionId FOR UPDATE`,
       { replacements: { userId, questionId }, transaction, type: QueryTypes.SELECT },
     );
@@ -68,13 +68,45 @@ export async function submitVerifiedQuizAnswer(
       { replacements: { userId, questionId }, transaction, type: QueryTypes.SELECT },
     );
 
+    // A legacy wrong answer consumed the FIRST attempt. Snapshot it into
+    // immutable attempt history before allowing a second attempt or later
+    // improving mastery; do not overwrite the historical response without it.
+    if (prior[0] && !prior[0].isCorrect && !attempts.some(a => a.attemptNumber === 1)) {
+      await users_service_db.query(
+        `INSERT INTO public.quiz_question_attempts
+           ("userId", "quizId", "attemptNumber", "userAnswer", "isCorrect", "attemptedAt")
+         VALUES (:userId, :questionId, 1, :previousAnswer, false, :attemptedAt)
+         ON CONFLICT ("userId", "quizId", "attemptNumber") DO NOTHING`,
+        {
+          replacements: {
+            userId, questionId, previousAnswer: prior[0].userAnswer,
+            attemptedAt: prior[0].createdAt,
+          },
+          transaction,
+        },
+      );
+      attempts.unshift({ attemptNumber: 1, isCorrect: false });
+    }
     const correct = gradeAnswer(quiz, userAnswer);
-    const scoring = decideQuizScoringMode(prior.length > 0, attempts, correct);
+    const scoring = decideQuizScoringMode(
+      prior[0] ? { isCorrect: prior[0].isCorrect } : null, attempts, correct,
+    );
     if (scoring.practiceMode) {
       // A correct practice answer is a valid learning action for today's
       // achievement streak, even though it earns ZERO leaderboard points.
       // The existing streak service independently deduplicates local days.
       newlyCompleted = correct;
+      if (correct && prior[0] && !prior[0].isCorrect) {
+        // Mastery improves on correct zero-point practice. The original
+        // incorrect response is retained in quiz_question_attempts.
+        await users_service_db.query(
+          `UPDATE public.user_quiz_answers SET "userAnswer" = :userAnswer,
+             "isCorrect" = true, "updatedAt" = NOW()
+           WHERE "userId" = :userId AND "quizId" = :questionId
+             AND "isCorrect" = false`,
+          { replacements: { userId, questionId, userAnswer }, transaction },
+        );
+      }
       // Practice must remain available, but it must NOT earn a new first-try
       // reward, overwrite a previously earned answer, or consume more scored
       // attempts. Existing prior answers are treated as historical progress.
@@ -114,7 +146,12 @@ export async function submitVerifiedQuizAnswer(
            "userAnswer", "isCorrect", "createdAt", "updatedAt")
          VALUES (gen_random_uuid(), :userId, :questionId, :courseId,
            :lessonId, :contentId, :userAnswer, :isCorrect, NOW(), NOW())
-         ON CONFLICT ("userId", "quizId") DO NOTHING`,
+         ON CONFLICT ("userId", "quizId") DO UPDATE SET
+            "userAnswer" = CASE WHEN EXCLUDED."isCorrect" = true
+              THEN EXCLUDED."userAnswer" ELSE user_quiz_answers."userAnswer" END,
+            "isCorrect" = user_quiz_answers."isCorrect" OR EXCLUDED."isCorrect",
+            "updatedAt" = CASE WHEN EXCLUDED."isCorrect" = true
+              THEN NOW() ELSE user_quiz_answers."updatedAt" END`,
         { replacements: {
             userId, questionId, courseId: quiz.courseId,
             lessonId: quiz.lessonId ?? null, contentId: quiz.contentId ?? null,
@@ -157,10 +194,14 @@ export async function getVerifiedQuizAttemptStatus(userId: string, questionId: s
       { replacements: { userId, questionId }, type: QueryTypes.SELECT },
     ),
   ]);
+  const state = decideQuizScoringMode(
+    prior[0] ? { isCorrect: prior[0].isCorrect } : null,
+    attempts, false,
+  );
   const isCorrect = attempts.some(a => a.isCorrect) || prior.some(a => a.isCorrect);
-  const attemptNumber = attempts.length;
-  const completed = isCorrect || attemptNumber >= 3 || prior.length > 0;
-  const practiceMode = completed;
+  const attemptNumber = state.usedAttempts;
+  const completed = state.completed;
+  const practiceMode = state.practiceMode;
   return {
     attemptNumber, isCorrect, completed, practiceMode,
     revealedAnswer: !isCorrect && completed ? correctAnswerFor(quiz) : null,
