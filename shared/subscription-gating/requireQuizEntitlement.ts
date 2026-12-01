@@ -3,7 +3,7 @@ import Quizzes from "../entities/lesson-service-entities/quiz/quiz";
 import Lessons from "../entities/lesson-service-entities/lesson/lesson";
 import Contents from "../entities/lesson-service-entities/content/content";
 import Courses from "../entities/lesson-service-entities/course/course";
-import { isFreePreviewLesson } from "./freePreview";
+import { quizCanSkipPaidEntitlement } from "./quizAccessPolicy";
 import { getUserEntitlement } from "./getUserEntitlement";
 
 /** Authorization must be tied to the canonical quiz's parent lesson, never
@@ -39,7 +39,7 @@ export async function requireQuizEntitlement(
         quiz.courseId !== lesson.courseId) {
       res.status(403).json({ code: "CURRICULUM_UNAVAILABLE" }); return;
     }
-    if (user.role === "admin" || isFreePreviewLesson(lesson.id)) {
+    if (quizCanSkipPaidEntitlement(user.role, lesson.id)) {
       next(); return;
     }
     const entitlement = await getUserEntitlement(user.userId);
