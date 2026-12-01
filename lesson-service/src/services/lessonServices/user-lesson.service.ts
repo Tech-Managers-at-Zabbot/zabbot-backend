@@ -1,3 +1,4 @@
+import { logVerifiedLearningActivity } from "../../../../user-service/src/services/userServices/streak.service";
 import { v4 } from "uuid";
 import { UserLessonAttributes } from "../../../../shared/databaseTypes/lesson-service-types";
 import {
@@ -152,6 +153,11 @@ const addUserLesson = errorUtilities.withServiceErrorHandling(
       lastAccessed: new Date(),
     });
 
+    if (isCompleted) {
+      await logVerifiedLearningActivity(userId).catch(error =>
+        console.error("Unable to credit completed Step achievement", error));
+    }
+
     return responseUtilities.handleServicesResponse(
       StatusCodes.Created,
       UserLessonResponses.USER_LESSON_CREATED,
@@ -215,6 +221,11 @@ const updateUserLesson = errorUtilities.withServiceErrorHandling(
       lessonId,
       updatePayload,
     );
+
+    if (updatePayload.isCompleted === true) {
+      await logVerifiedLearningActivity(userId).catch(error =>
+        console.error("Unable to credit completed Step achievement", error));
+    }
 
     return responseUtilities.handleServicesResponse(
       StatusCodes.OK,
