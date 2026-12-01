@@ -1,3 +1,4 @@
+import { publicLeaderboardName, syncLeaderboardNameAfterProfileEdit } from "../../../../shared/leaderboard/publicName";
 import { v4 } from "uuid";
 import { queueAdminAlert } from "../../../../shared/admin-alerts/outbox";
 import { helperFunctions, endpointCallsUtilities } from "../../utilities/index";
@@ -799,14 +800,18 @@ const editUserNamesService = errorUtilities.withServiceErrorHandling(
     updateData: { firstName?: string; lastName?: string },
     userId: string,
   ) => {
+    const previousUser = await Users.findByPk(userId);
+    if (!previousUser) {
+      throw errorUtilities.createError("User not found", StatusCodes.NotFound);
+    }
+    const previousName = publicLeaderboardName(previousUser.firstName, previousUser.lastName);
     const updatedUser = await usersRepositories.updateOne(
       { id: userId },
       updateData,
     );
-    await UserLeaderboard.update(
-      { username: `${updateData.firstName} ${updateData.lastName}` },
-      { where: { userId } },
-    );
+    if (updatedUser) {
+      await syncLeaderboardNameAfterProfileEdit(userId, previousName);
+    }
 
     if (!updatedUser) {
       throw errorUtilities.createError(
