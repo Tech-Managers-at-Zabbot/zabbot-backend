@@ -1,3 +1,4 @@
+import { logVerifiedLearningActivity } from "../../../user-service/src/services/userServices/streak.service";
 import fsPromises from "fs/promises";
 import { decode } from "node-wav";
 import Ffmpeg from "fluent-ffmpeg";
@@ -556,6 +557,8 @@ const comparePronounciation = errorUtilities.withServiceErrorHandling(
         plotPath,
       ]);
 
+      await logVerifiedLearningActivity(userId).catch(error =>
+        console.error("Unable to credit completed pronunciation practice", error));
       logMemoryUsage("End of comparePronounciation - success");
 
       return responseUtilities.handleServicesResponse(
