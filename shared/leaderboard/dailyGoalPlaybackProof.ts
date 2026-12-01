@@ -23,7 +23,7 @@ export function verifyDailyGoalPlaybackTicket(
   if (!match) return false;
   const issued = Number(match[1]);
   if (!Number.isSafeInteger(issued) || issued > now ||
-      now - issued < 1000 || now - issued > 15 * 60_000) return false;
+      now - issued < 250 || now - issued > 15 * 60_000) return false;
   const expected = createHmac("sha256", secret)
     .update(userId + ":" + goalId + ":" + issued + ":daily-word-playback")
     .digest();
