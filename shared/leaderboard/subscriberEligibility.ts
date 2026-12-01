@@ -19,7 +19,7 @@ export const PUBLIC_LEADERBOARD_ELIGIBILITY_SQL = `
        AND member."isVerified" = TRUE
        AND member."isActive" = TRUE
        AND member."isBlocked" = FALSE
-       AND member.role = 'user'
+       AND member.role IN ('user', 'admin')
   )
   AND EXISTS (
     SELECT 1
