@@ -563,12 +563,22 @@ const comparePronounciation = errorUtilities.withServiceErrorHandling(
       // A completed server-scored attempt qualifies regardless of its score.
       // An unscorable attempt never reaches this success path. Points are
       // capped once per learner-local day by the transactional ledger.
-      await recordVerifiedPointsAward(userId, {
-        activity: "para",
-        receivedValidScoringFeedback: true,
-        referenceId: newuserPronunciationData?.id || v4(),
-      }).catch(error =>
-        console.error("Unable to credit verified Pàrà points", error));
+      // Do not silently report a completed scored attempt when the points
+      // ledger is unavailable. Duplicate daily awards remain a normal no-op.
+      // A retry is safe because ledger uniqueness prevents double credit.
+      if (process.env.ZABBOT_POINTS_V1_ENFORCE === "true") {
+        const evidence = {
+          activity: "para" as const,
+          receivedValidScoringFeedback: true as const,
+          referenceId: newuserPronunciationData?.id || v4(),
+        };
+        try {
+          await recordVerifiedPointsAward(userId, evidence);
+        } catch (firstError) {
+          console.error("First Pàrà points write failed; retrying", firstError);
+          await recordVerifiedPointsAward(userId, evidence);
+        }
+      }
       logMemoryUsage("End of comparePronounciation - success");
 
       return responseUtilities.handleServicesResponse(

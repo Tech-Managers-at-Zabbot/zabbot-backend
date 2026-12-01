@@ -3,6 +3,7 @@ import UserDailyGoals from "../../../../shared/entities/lesson-service-entities/
 import Users from "../../../../shared/entities/user-service-entities/users/users.entities";
 import { logVerifiedLearningActivity } from "../../../../shared/achievements/verifiedActivity";
 import { recordVerifiedPointsAward } from "../../../../shared/leaderboard/pointsLedger.service";
+import { verifyDailyGoalPlaybackTicket } from "../../../../shared/leaderboard/dailyGoalPlaybackProof";
 import wordForTheDayRepositories from "../../repositories/wordForTheDay.repository";
 import { errorUtilities, responseUtilities } from "../../../../shared/utilities";
 import { v4 } from 'uuid';
@@ -49,7 +50,7 @@ const getDailyGoalService = errorUtilities.withServiceErrorHandling(
     })
 
 const completionOfDailyGoals = errorUtilities.withServiceErrorHandling(
-    async (userId: string, goalId: string) => {
+    async (userId: string, goalId: string, playbackTicket?: string) => {
         // The frontend calls this after the Word of the Day audio finishes.
         // Enforce ownership and only today's local goal can be newly completed.
         const user = await Users.findByPk(userId, { attributes: ["id", "timeZone"] });
@@ -86,6 +87,14 @@ const completionOfDailyGoals = errorUtilities.withServiceErrorHandling(
             today = `${values.year}-${values.month}-${values.day}`;
         } catch {
             today = now.toISOString().slice(0, 10);
+        }
+
+        if (process.env.ZABBOT_POINTS_V1_ENFORCE === "true" &&
+            !verifyDailyGoalPlaybackTicket(userId, goalId, playbackTicket)) {
+            throw errorUtilities.createError(
+                "Valid completed audio playback required before earning points",
+                StatusCodes.BadRequest
+            );
         }
 
         // Atomic false -> true transition. Concurrent submissions/replays

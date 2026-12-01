@@ -1,5 +1,6 @@
 import express from "express";
 import { generalAuthFunction } from "../../../shared/middleware/authorization.middleware";
+import { requirePremiumEntitlement } from "../../../shared/subscription-gating/requirePremiumEntitlement";
 import { leaderboardController } from "../controllers";
 
 const router = express.Router();
@@ -32,7 +33,9 @@ router.get("/my-points", generalAuthFunction, async (request: any, response) => 
 
 // Internal-only attestation for completed Òwe audio generation. The browser
 // cannot synthesize the server-only HMAC required for this endpoint.
-router.post("/owe-speech-attestation", generalAuthFunction, async (request: any, response) => {
+router.post("/owe-speech-attestation", generalAuthFunction,
+  ...(process.env.ZABBOT_SUBSCRIPTION_GATING_ENFORCE === "true" ? [requirePremiumEntitlement] : []),
+  async (request: any, response) => {
   if (process.env.ZABBOT_POINTS_V1_ENFORCE !== "true") {
     response.status(404).json({ message: "Òwe points are not enabled" });
     return;

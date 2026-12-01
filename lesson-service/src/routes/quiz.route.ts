@@ -10,6 +10,19 @@ import { requirePremiumEntitlement } from "../../../shared/subscription-gating/r
 const enforce = process.env.ZABBOT_SUBSCRIPTION_GATING_ENFORCE === "true";
 const router = express.Router();
 
+// Delay the quiz-specific entitlement module until an actual answer/status
+// request. Static model imports break existing mocked route-policy tests and
+// unnecessarily initialize the database during module import.
+const quizAccess = async (request: any, response: any, next: any) => {
+  try {
+    const { requireQuizEntitlement } = await import("../../../shared/subscription-gating/requireQuizEntitlement");
+    await requireQuizEntitlement(request, response, next);
+  } catch (error) {
+    console.error("Quiz entitlement middleware unavailable", error);
+    response.status(503).json({ code: "ENTITLEMENT_UNAVAILABLE" });
+  }
+};
+
 router.post(
   "/create-quiz",
   JoiValidators.inputValidator(JoiValidators.createQuizSchema),
@@ -35,7 +48,7 @@ router.delete(
 router.get(
   "/:id/attempt-status",
   generalAuthFunction,
-  ...(enforce ? [requirePremiumEntitlement] : []),
+  ...(enforce ? [quizAccess] : []),
   async (request: any, response) => {
     if (process.env.ZABBOT_POINTS_V1_ENFORCE !== "true") {
       response.status(404).json({ message: "Verified quiz scoring is not enabled" });
@@ -62,7 +75,7 @@ router.get(
 router.post(
   "/:id/submit-answer",
   generalAuthFunction,
-  ...(enforce ? [requirePremiumEntitlement] : []),
+  ...(enforce ? [quizAccess] : []),
   async (request: any, response) => {
     if (process.env.ZABBOT_POINTS_V1_ENFORCE !== "true") {
       response.status(404).json({ message: "Verified quiz scoring is not enabled" });

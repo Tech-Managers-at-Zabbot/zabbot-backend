@@ -37,6 +37,27 @@ router.post("/points-sessions",
   },
 );
 
+router.post("/points-sessions/:sessionId/study-start",
+  generalAuthFunction,
+  ...(enforce ? [requirePremiumEntitlement] : []),
+  async (request: any, response) => {
+    if (process.env.ZABBOT_POINTS_V1_ENFORCE !== "true") {
+      response.status(404).json({ message: "Flashcard points unavailable" }); return;
+    }
+    try {
+      const userId = request.user?.userId;
+      if (!userId) { response.status(401).json({ message: "Login required" }); return; }
+      const { startFlashcardStudy } = await import("../services/flashcardServices/flashcardPoints.service");
+      const data = await startFlashcardStudy(userId, request.params.sessionId, request.body?.flashcardId);
+      response.setHeader("Cache-Control", "no-store");
+      response.json({ data });
+    } catch (error) {
+      console.error("Flashcard start verification failed", error);
+      response.status(400).json({ message: "Unable to start flashcard study" });
+    }
+  },
+);
+
 router.post("/points-sessions/:sessionId/reveal",
   generalAuthFunction,
   ...(enforce ? [requirePremiumEntitlement] : []),
@@ -49,7 +70,7 @@ router.post("/points-sessions/:sessionId/reveal",
       const userId = request.user?.userId;
       if (!userId) { response.status(401).json({ message: "Login required" }); return; }
       const { recordFlashcardReveal } = await import("../services/flashcardServices/flashcardPoints.service");
-      const result = await recordFlashcardReveal(userId, request.params.sessionId, request.body?.flashcardId);
+      const result = await recordFlashcardReveal(userId, request.params.sessionId, request.body?.flashcardId, request.body?.studyTicket);
       response.setHeader("Cache-Control", "no-store");
       response.json({ data: result });
     } catch (error) {

@@ -393,9 +393,8 @@ router.post("/conversations/:conversationId/send", ...(enforceChat ? [requirePre
     });
 
     completed = true;
-    await logVerifiedLearningActivity(userId).catch(error =>
-      console.error("Unable to credit completed AI conversation", error));
-
+    // Streak credit and points use the same qualified three-exchange activity,
+    // but streak credit does not require a new points award.
     // Reward only after three independently persisted, meaningful learner/AI
     // exchanges in the same conversation on the learner's local calendar day.
     // Never use the browser's claimed exchange count.
@@ -404,9 +403,17 @@ router.post("/conversations/:conversationId/send", ...(enforceChat ? [requirePre
         const qualification = await users_service_db.query<{ learnerTurns: string; assistantTurns: string }>(
           `SELECT
              COUNT(DISTINCT CASE WHEN m.role = 'user'
-               AND length(trim(m.content)) >= 6 THEN lower(trim(m.content)) END)::text AS "learnerTurns",
+               AND length(trim(m.content)) >= 6
+               AND trim(m.content) ~ '[[:alpha:]]'
+               AND (
+                 array_length(regexp_split_to_array(trim(m.content), '[[:space:]]+'), 1) >= 2
+                 OR length(trim(m.content)) >= 18
+               )
+               THEN regexp_replace(lower(trim(m.content)),
+                 '[[:space:][:punct:]]+', ' ', 'g') END)::text AS "learnerTurns",
              COUNT(*) FILTER (WHERE m.role = 'assistant'
-               AND length(trim(m.content)) >= 6)::text AS "assistantTurns"
+               AND length(trim(m.content)) >= 6
+               AND trim(m.content) ~ '[[:alpha:]]')::text AS "assistantTurns"
            FROM public.chat_messages m
            JOIN public.chat_conversations c ON c.id = m.conversation_id
            JOIN public.users u ON u.id = c.user_id
@@ -417,6 +424,8 @@ router.post("/conversations/:conversationId/send", ...(enforceChat ? [requirePre
         );
         if (Number(qualification[0]?.learnerTurns) >= 3 &&
             Number(qualification[0]?.assistantTurns) >= 3) {
+          await logVerifiedLearningActivity(userId).catch(error =>
+            console.error("Unable to credit qualified Ọ̀rẹ́ streak", error));
           await recordVerifiedPointsAward(userId, {
             activity: "ore",
             meaningfulLearnerAiExchanges: 3,

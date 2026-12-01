@@ -29,7 +29,7 @@ const completeDailyGoalController = errorUtilities.withControllerErrorHandling(
         if (authenticatedUserId !== userId) {
             return response.status(403).json({ message: "Cannot complete another learner's daily goal" });
         }
-        const updateDailyGoal = await dailyGoalsServices.completionOfDailyGoals(authenticatedUserId, goalId)
+        const updateDailyGoal = await dailyGoalsServices.completionOfDailyGoals(authenticatedUserId, goalId, request.body?.playbackTicket)
         return responseUtilities.responseHandler(
             response,
             updateDailyGoal.message,
