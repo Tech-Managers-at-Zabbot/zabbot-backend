@@ -18,8 +18,9 @@ router.get("/my-points", generalAuthFunction, async (request: any, response) => 
       return;
     }
     const limit = Number(request.query.limit || 20);
+    const offset = Number(request.query.offset || 0);
     const { getMyPoints } = await import("../../../shared/leaderboard/pointsLedger.service");
-    const result = await getMyPoints(userId, limit);
+    const result = await getMyPoints(userId, limit, offset);
     response.setHeader("Cache-Control", "no-store");
     response.json({ success: true, data: result });
   } catch (error) {
