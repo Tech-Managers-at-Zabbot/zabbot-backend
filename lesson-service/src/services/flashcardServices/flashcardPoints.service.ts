@@ -3,6 +3,27 @@ import { randomUUID } from "crypto";
 import { users_service_db } from "../../../../config/databases";
 import { recordVerifiedPointsAward } from "../../../../shared/leaderboard/pointsLedger.service";
 import { logVerifiedLearningActivity } from "../../../../shared/achievements/verifiedActivity";
+import { issueFlashcardStudyTicket, verifyFlashcardStudyTicket } from "../../../../shared/leaderboard/flashcardStudyProof";
+
+export async function startFlashcardStudy(
+  userId: string, sessionId: string, flashcardId: string,
+): Promise<{ ticket: string }> {
+  if (![sessionId, flashcardId].every(id => /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(id)))
+    throw new Error("Invalid session or flashcard");
+  const session = await users_service_db.query<{ id: string }>(
+    `SELECT id FROM public.points_flashcard_sessions
+     WHERE id = :sessionId AND "userId" = :userId
+       AND "startedAt" > NOW() - INTERVAL '60 minutes'`,
+    { replacements: { sessionId, userId }, type: QueryTypes.SELECT },
+  );
+  if (!session.length) throw new Error("Expired or foreign session");
+  const card = await users_service_db.query<{ id: string }>(
+    `SELECT id FROM public.flashcards WHERE id = :flashcardId`,
+    { replacements: { flashcardId }, type: QueryTypes.SELECT },
+  );
+  if (!card.length) throw new Error("Unknown flashcard");
+  return { ticket: issueFlashcardStudyTicket(userId, sessionId, flashcardId) };
+}
 
 /**
  * Genuine study evidence is based on server-observed, distinct flashcard
@@ -19,10 +40,12 @@ export async function startPointsFlashcardSession(userId: string) {
 }
 
 export async function recordFlashcardReveal(
-  userId: string, sessionId: string, flashcardId: string,
+  userId: string, sessionId: string, flashcardId: string, studyTicket: unknown,
 ) {
   if (![sessionId, flashcardId].every(id => /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(id)))
     throw new Error("Invalid session or flashcard ID");
+  if (!verifyFlashcardStudyTicket(userId, sessionId, flashcardId, studyTicket))
+    throw new Error("Flashcard study completion is unverified or too early");
   const result = await users_service_db.transaction(async t => {
     // Serialize simultaneous submissions and do not accept old or foreign sessions.
     const owned = await users_service_db.query<{ id: string; startedAt: Date }>(
