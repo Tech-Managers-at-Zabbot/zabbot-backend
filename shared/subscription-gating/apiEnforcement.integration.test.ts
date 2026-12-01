@@ -73,7 +73,7 @@ function mockedRequire(request: string, parent: any, original: any) {
   if (request.endsWith("/contentFile/content-file")) return fakeModel(fakeAudioFiles);
   if (/\/controllers(?:\/|$)/.test(request) && parentFile.includes("/src/routes/")) {
     return new Proxy({ __esModule: true }, {
-      get: (_obj, prop) => prop === "__esModule" ? true : (prop === "quizController" || prop === "flashcardController") ? mockControllers : mockControllers[prop],
+      get: (_obj, prop) => prop === "__esModule" ? true : (prop === "quizController" || prop === "flashcardController" || prop === "leaderboardController") ? mockControllers : mockControllers[prop],
     });
   }
   if (request.endsWith("/validations") && parentFile.includes("/src/routes/")) {
