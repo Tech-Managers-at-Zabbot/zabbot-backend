@@ -144,12 +144,12 @@ export async function getMyPoints(userId: string, limit = 20) {
   }>(
     `SELECT
        COALESCE(SUM(points) FILTER (WHERE "awardLocalDate" = CAST(:today AS date)
-         OR ("activityType" = 'quiz' AND ("awardedAt" AT TIME ZONE :zone)::date = CAST(:today AS date))), 0)::text AS today,
+         OR ("activityType" = 'quiz' AND ("awardedAt" AT TIME ZONE "learnerTimeZone")::date = CAST(:today AS date))), 0)::text AS today,
        COALESCE(SUM(points) FILTER (WHERE "awardLocalDate" BETWEEN CAST(:week AS date) AND CAST(:today AS date)
-         OR ("activityType" = 'quiz' AND ("awardedAt" AT TIME ZONE :zone)::date BETWEEN CAST(:week AS date) AND CAST(:today AS date))), 0)::text AS week,
+         OR ("activityType" = 'quiz' AND ("awardedAt" AT TIME ZONE "learnerTimeZone")::date BETWEEN CAST(:week AS date) AND CAST(:today AS date))), 0)::text AS week,
        COALESCE(SUM(points), 0)::text AS "itemizedAllTime"
      FROM public.points_history WHERE "userId" = :userId`,
-    { replacements: { userId, today, week: mondayKey, zone }, type: QueryTypes.SELECT },
+    { replacements: { userId, today, week: mondayKey }, type: QueryTypes.SELECT },
   );
   const allTime = Number(previous[0]?.allTimeScore || 0);
   const itemizedAllTime = Number(periods[0]?.itemizedAllTime || 0);
