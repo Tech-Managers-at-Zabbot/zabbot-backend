@@ -1,4 +1,5 @@
 import express from "express";
+import { submitVerifiedQuizAnswer } from "../services/quizServices/quizAnswer.service";
 import { quizController } from "../controllers";
 import {
   generalAuthFunction,
@@ -30,6 +31,32 @@ router.delete(
   rolePermit(["admin"]),
   quizController.deleteQuizController,
 );
+// Server-authoritative question grading. Never trust client scoring values.
+router.post(
+  "/:id/submit-answer",
+  generalAuthFunction,
+  ...(enforce ? [requirePremiumEntitlement] : []),
+  async (request: any, response) => {
+    if (process.env.ZABBOT_POINTS_V1_ENFORCE !== "true") {
+      response.status(404).json({ message: "Verified quiz scoring is not enabled" });
+      return;
+    }
+    try {
+      const userId = request.user?.userId;
+      if (typeof userId !== "string" || !userId) {
+        response.status(401).json({ message: "Authentication required" });
+        return;
+      }
+      const result = await submitVerifiedQuizAnswer(userId, request.params.id, request.body?.answer);
+      response.setHeader("Cache-Control", "no-store");
+      response.json({ success: true, data: result });
+    } catch (error) {
+      console.error("Verified quiz grading unavailable", error);
+      response.status(400).json({ message: "Unable to grade this answer" });
+    }
+  },
+);
+
 router.get(
   "/:courseId",
   generalAuthFunction,
