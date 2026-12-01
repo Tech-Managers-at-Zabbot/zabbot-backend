@@ -14,6 +14,12 @@ test("subscriber policy requires completed or trialing subscription evidence", (
   assert.match(PUBLIC_LEADERBOARD_ELIGIBILITY_SQL, /checkout."planId" = membership."planId"/);
 });
 
+test("subscribing learners and admins qualify, but no other role does", () => {
+  assert.match(PUBLIC_LEADERBOARD_ELIGIBILITY_SQL, /member\.role IN \('user', 'admin'\)/);
+  assert.doesNotMatch(PUBLIC_LEADERBOARD_ELIGIBILITY_SQL, /member\.role = 'user'/);
+  assert.match(PUBLIC_LEADERBOARD_ELIGIBILITY_SQL, /checkout\.status IN \('success', 'trialing'\)/);
+});
+
 test("historical membership eligibility has no current subscription status or end-date restriction", () => {
   assert.doesNotMatch(PUBLIC_LEADERBOARD_ELIGIBILITY_SQL, /membership.status|membership."endDate"|membership."trialEndsAt"/);
   assert.match(PUBLIC_LEADERBOARD_ELIGIBILITY_SQL, /member."isVerified" = TRUE/);
