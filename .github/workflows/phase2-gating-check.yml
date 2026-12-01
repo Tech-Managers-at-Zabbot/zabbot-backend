@@ -64,6 +64,8 @@ jobs:
         run: npx ts-node shared/leaderboard/oweAttestation.test.ts
       - name: Daily Word signed playback proof regression tests
         run: npx ts-node shared/leaderboard/dailyGoalPlaybackProof.test.ts
+      - name: Flashcard study proof and anti-replay regression tests
+        run: npx ts-node shared/leaderboard/flashcardStudyProof.test.ts
       - name: Run pure entitlement policy unit tests
         run: npx ts-node shared/subscription-gating/entitlementDecision.test.ts
       - name: Run Express endpoint authorization integration tests (mocked database)
