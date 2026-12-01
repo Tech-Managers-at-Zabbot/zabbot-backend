@@ -3,6 +3,7 @@ import { users_service_db } from "../../../../config/databases";
 import Users from "../../../../shared/entities/user-service-entities/users/users.entities";
 import Quizzes from "../../../../shared/entities/lesson-service-entities/quiz/quiz";
 import { recordVerifiedPointsAward } from "../../../../shared/leaderboard/pointsLedger.service";
+import { logVerifiedLearningActivity } from "../../../../shared/achievements/verifiedActivity";
 
 /** Server decides correctness and authoritative attempt number. */
 const normalize = (answer: string) =>
@@ -21,7 +22,8 @@ export async function submitVerifiedQuizAnswer(
       typeof userAnswer !== "string" || !userAnswer.trim() || userAnswer.length > 2000) {
     throw new Error("Invalid quiz answer");
   }
-  return users_service_db.transaction(async transaction => {
+  let newlyCompleted = false;
+  const result = await users_service_db.transaction(async transaction => {
     // This row lock serializes competing answers from multiple devices.
     const user = await Users.findByPk(userId, {
       transaction, lock: transaction.LOCK.UPDATE,
@@ -84,10 +86,19 @@ export async function submitVerifiedQuizAnswer(
       }, transaction);
       pointsAwarded = awarded.points;
     }
+    newlyCompleted = isCorrect || attemptNumber >= 3;
     return {
       isCorrect, attemptNumber, pointsAwarded,
       completed: isCorrect || attemptNumber >= 3,
       revealedAnswer: !isCorrect && attemptNumber >= 3 ? expected : null,
     };
   });
+  // Achievement streaks are independent of scoring. A legitimately
+  // completed quiz can credit a streak even if its points award is zero.
+  // Do not credit a replayed/previously completed answer.
+  if (newlyCompleted) {
+    await logVerifiedLearningActivity(userId).catch(error =>
+      console.error("Unable to credit verified quiz learning streak", error));
+  }
+  return result;
 }
