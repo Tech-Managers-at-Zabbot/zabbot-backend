@@ -7,6 +7,7 @@ import {
 import { JoiValidators } from "../validations";
 
 import { requirePremiumEntitlement } from "../../../shared/subscription-gating/requirePremiumEntitlement";
+import { requireQuizEntitlement } from "../../../shared/subscription-gating/requireQuizEntitlement";
 const enforce = process.env.ZABBOT_SUBSCRIPTION_GATING_ENFORCE === "true";
 const router = express.Router();
 
@@ -35,7 +36,7 @@ router.delete(
 router.get(
   "/:id/attempt-status",
   generalAuthFunction,
-  ...(enforce ? [requirePremiumEntitlement] : []),
+  ...(enforce ? [requireQuizEntitlement] : []),
   async (request: any, response) => {
     if (process.env.ZABBOT_POINTS_V1_ENFORCE !== "true") {
       response.status(404).json({ message: "Verified quiz scoring is not enabled" });
@@ -62,7 +63,7 @@ router.get(
 router.post(
   "/:id/submit-answer",
   generalAuthFunction,
-  ...(enforce ? [requirePremiumEntitlement] : []),
+  ...(enforce ? [requireQuizEntitlement] : []),
   async (request: any, response) => {
     if (process.env.ZABBOT_POINTS_V1_ENFORCE !== "true") {
       response.status(404).json({ message: "Verified quiz scoring is not enabled" });
