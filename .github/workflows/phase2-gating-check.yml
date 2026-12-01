@@ -66,6 +66,8 @@ jobs:
         run: npx ts-node shared/leaderboard/dailyGoalPlaybackProof.test.ts
       - name: Flashcard study proof and anti-replay regression tests
         run: npx ts-node shared/leaderboard/flashcardStudyProof.test.ts
+      - name: Prospective quiz award and unscored practice regression tests
+        run: npx ts-node shared/leaderboard/quizScoringRules.test.ts
       - name: Run pure entitlement policy unit tests
         run: npx ts-node shared/subscription-gating/entitlementDecision.test.ts
       - name: Run Express endpoint authorization integration tests (mocked database)
