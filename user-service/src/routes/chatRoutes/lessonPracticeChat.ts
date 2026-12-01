@@ -1,4 +1,4 @@
-import { logVerifiedLearningActivity } from "../../services/userServices/streak.service";
+import { logVerifiedLearningActivity } from "../../../../shared/achievements/verifiedActivity";
 import { Request, Response } from "express";
 import { QueryTypes } from "sequelize";
 import Contents from "../../../../shared/entities/lesson-service-entities/content/content";
