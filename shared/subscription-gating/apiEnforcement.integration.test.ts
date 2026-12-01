@@ -340,7 +340,9 @@ test("premium Òwe TTS access is checked BEFORE speech generation even if gating
     });
     process.env.ZABBOT_POINTS_V1_ENFORCE = "false";
     await withApp("/leaderboard", route, async base => {
-      assert.equal((await request(base, "/owe-speech-access", "paid")).status, 404);
+      // Scoring rollback must not disable the underlying paid Òwe learning feature.
+      assert.equal((await request(base, "/owe-speech-access", "paid")).status, 200);
+      assertDenied(await request(base, "/owe-speech-access", "free"), 403, "SUBSCRIPTION_REQUIRED");
     });
   } finally {
     if (oldPoints === undefined) delete process.env.ZABBOT_POINTS_V1_ENFORCE;
