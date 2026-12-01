@@ -1,5 +1,4 @@
 import express from "express";
-import { submitVerifiedQuizAnswer } from "../services/quizServices/quizAnswer.service";
 import { quizController } from "../controllers";
 import {
   generalAuthFunction,
@@ -47,6 +46,7 @@ router.post(
         response.status(401).json({ message: "Authentication required" });
         return;
       }
+      const { submitVerifiedQuizAnswer } = await import("../services/quizServices/quizAnswer.service");
       const result = await submitVerifiedQuizAnswer(userId, request.params.id, request.body?.answer);
       response.setHeader("Cache-Control", "no-store");
       response.json({ success: true, data: result });
