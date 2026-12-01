@@ -74,4 +74,17 @@ CREATE TABLE IF NOT EXISTS public.points_flashcard_reveals (
 CREATE INDEX IF NOT EXISTS points_flashcards_user_sessions
   ON public.points_flashcard_sessions ("userId", "startedAt" DESC);
 
+
+-- Every Òwe credit event is a completed server-side TTS generation,
+-- attested using a server-only shared secret and a unique event ID.
+CREATE TABLE IF NOT EXISTS public.points_owe_speech_events (
+  id uuid PRIMARY KEY,
+  "userId" uuid NOT NULL REFERENCES public.users(id) ON DELETE RESTRICT,
+  "eventLocalDate" date NOT NULL,
+  "generatedAt" timestamptz NOT NULL,
+  "createdAt" timestamptz NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS points_owe_daily_events
+  ON public.points_owe_speech_events ("userId", "eventLocalDate");
+
 COMMIT;
