@@ -1,3 +1,4 @@
+import { logVerifiedLearningActivity } from "../../services/userServices/streak.service";
 import { Request, Response } from "express";
 import { QueryTypes } from "sequelize";
 import Contents from "../../../../shared/entities/lesson-service-entities/content/content";
@@ -128,6 +129,8 @@ export async function lessonPracticeChat(req: Request, res: Response): Promise<v
       throw new Error("Invalid provider response");
     }
     completed = true;
+    await logVerifiedLearningActivity(userId).catch(error =>
+      console.error("Unable to credit completed lesson AI practice", error));
     res.setHeader("Cache-Control", "no-store");
     res.json({
       choices: [{ message: { content: reply } }],
