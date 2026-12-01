@@ -1,4 +1,5 @@
 import { logVerifiedLearningActivity } from "../../../shared/achievements/verifiedActivity";
+import { recordVerifiedPointsAward } from "../../../shared/leaderboard/pointsLedger.service";
 import fsPromises from "fs/promises";
 import { decode } from "node-wav";
 import Ffmpeg from "fluent-ffmpeg";
@@ -559,6 +560,15 @@ const comparePronounciation = errorUtilities.withServiceErrorHandling(
 
       await logVerifiedLearningActivity(userId).catch(error =>
         console.error("Unable to credit completed pronunciation practice", error));
+      // A completed server-scored attempt qualifies regardless of its score.
+      // An unscorable attempt never reaches this success path. Points are
+      // capped once per learner-local day by the transactional ledger.
+      await recordVerifiedPointsAward(userId, {
+        activity: "para",
+        receivedValidScoringFeedback: true,
+        referenceId: newuserPronunciationData?.id || v4(),
+      }).catch(error =>
+        console.error("Unable to credit verified Pàrà points", error));
       logMemoryUsage("End of comparePronounciation - success");
 
       return responseUtilities.handleServicesResponse(

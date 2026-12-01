@@ -54,6 +54,10 @@ jobs:
         run: npx ts-node shared/achievements/streakProgress.test.ts
       - name: Subscriber achievement leaderboard policy regression tests
         run: npx ts-node shared/leaderboard/subscriberEligibility.test.ts
+      - name: My Points v1 server-side award policy regression tests
+        run: npx ts-node shared/leaderboard/pointsAwardPolicy.test.ts
+      - name: Òwe signed speech attestation regression tests
+        run: npx ts-node shared/leaderboard/oweAttestation.test.ts
       - name: Run pure entitlement policy unit tests
         run: npx ts-node shared/subscription-gating/entitlementDecision.test.ts
       - name: Run Express endpoint authorization integration tests (mocked database)

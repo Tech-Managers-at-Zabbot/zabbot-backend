@@ -12,6 +12,53 @@ const enforce = process.env.ZABBOT_SUBSCRIPTION_GATING_ENFORCE === "true";
 const usePreviewGuard = process.env.ZABBOT_FLASHCARDS_FREE_PREVIEW_ENABLED === "true";
 const router = express.Router();
 
+// Verified flashcard study is distinct from browsing the public card catalog.
+// These actions remain hidden until both points flags and the ledger migration
+// are enabled in STAGING. The authenticated learner always comes from JWT.
+router.post("/points-sessions",
+  generalAuthFunction,
+  ...(enforce ? [requirePremiumEntitlement] : []),
+  async (request: any, response) => {
+    if (process.env.ZABBOT_POINTS_V1_ENFORCE !== "true") {
+      response.status(404).json({ message: "Flashcard points are not enabled" });
+      return;
+    }
+    try {
+      const userId = request.user?.userId;
+      if (!userId) { response.status(401).json({ message: "Login required" }); return; }
+      const { startPointsFlashcardSession } = await import("../services/flashcardServices/flashcardPoints.service");
+      const result = await startPointsFlashcardSession(userId);
+      response.setHeader("Cache-Control", "no-store");
+      response.status(201).json({ data: result });
+    } catch (error) {
+      console.error("Unable to start flashcard points session", error);
+      response.status(500).json({ message: "Unable to start study session" });
+    }
+  },
+);
+
+router.post("/points-sessions/:sessionId/reveal",
+  generalAuthFunction,
+  ...(enforce ? [requirePremiumEntitlement] : []),
+  async (request: any, response) => {
+    if (process.env.ZABBOT_POINTS_V1_ENFORCE !== "true") {
+      response.status(404).json({ message: "Flashcard points are not enabled" });
+      return;
+    }
+    try {
+      const userId = request.user?.userId;
+      if (!userId) { response.status(401).json({ message: "Login required" }); return; }
+      const { recordFlashcardReveal } = await import("../services/flashcardServices/flashcardPoints.service");
+      const result = await recordFlashcardReveal(userId, request.params.sessionId, request.body?.flashcardId);
+      response.setHeader("Cache-Control", "no-store");
+      response.json({ data: result });
+    } catch (error) {
+      console.error("Unable to record a flashcard study event", error);
+      response.status(400).json({ message: "Unable to verify flashcard study" });
+    }
+  },
+);
+
 router.post(
   "/",
   JoiValidators.inputValidator(JoiValidators.createFlashcardSchema),

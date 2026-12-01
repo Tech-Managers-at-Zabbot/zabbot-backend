@@ -41,8 +41,13 @@ const getCourseQuizzesService = errorUtilities.withServiceErrorHandling(
           quiz?.lessonId,
           attributes,
         );
+        // Under server-graded points v1, never disclose answer keys when
+        // serving a question. The authenticated submission route grades it.
+        const publicQuiz = process.env.ZABBOT_POINTS_V1_ENFORCE === "true"
+          ? (({ correctOption, correctAnswer, ...safe }) => safe)(quiz)
+          : quiz;
         return {
-          ...quiz,
+          ...publicQuiz,
           lessonDetails,
         };
       }),
