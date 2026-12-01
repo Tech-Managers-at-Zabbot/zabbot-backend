@@ -2,6 +2,7 @@ import { dailyGoalCreditDecision } from "./dailyGoalAchievementPolicy";
 import UserDailyGoals from "../../../../shared/entities/lesson-service-entities/userDailyGoals/userDailyGoals";
 import Users from "../../../../shared/entities/user-service-entities/users/users.entities";
 import { logVerifiedLearningActivity } from "../../../../shared/achievements/verifiedActivity";
+import { recordVerifiedPointsAward } from "../../../../shared/leaderboard/pointsLedger.service";
 import wordForTheDayRepositories from "../../repositories/wordForTheDay.repository";
 import { errorUtilities, responseUtilities } from "../../../../shared/utilities";
 import { v4 } from 'uuid';
@@ -99,6 +100,14 @@ const completionOfDailyGoals = errorUtilities.withServiceErrorHandling(
             // Do not undo a genuine goal completion if a separate award write fails.
             await logVerifiedLearningActivity(userId).catch(error =>
                 console.error("Unable to credit completed Word of the Day learning activity", error));
+            // Source of truth is the database's atomic first completion,
+            // never a client-provided score. Independent of streak credit.
+            await recordVerifiedPointsAward(userId, {
+                activity: "word_of_the_day",
+                completedCurrentDailyAudioGoal: true,
+                referenceId: goalId
+            }).catch(error =>
+                console.error("Unable to credit verified Word of the Day points", error));
         }
         return responseUtilities.handleServicesResponse(
             StatusCodes.OK,
