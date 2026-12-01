@@ -393,9 +393,8 @@ router.post("/conversations/:conversationId/send", ...(enforceChat ? [requirePre
     });
 
     completed = true;
-    await logVerifiedLearningActivity(userId).catch(error =>
-      console.error("Unable to credit completed AI conversation", error));
-
+    // Streak credit and points use the same qualified three-exchange activity,
+    // but streak credit does not require a new points award.
     // Reward only after three independently persisted, meaningful learner/AI
     // exchanges in the same conversation on the learner's local calendar day.
     // Never use the browser's claimed exchange count.
@@ -417,6 +416,8 @@ router.post("/conversations/:conversationId/send", ...(enforceChat ? [requirePre
         );
         if (Number(qualification[0]?.learnerTurns) >= 3 &&
             Number(qualification[0]?.assistantTurns) >= 3) {
+          await logVerifiedLearningActivity(userId).catch(error =>
+            console.error("Unable to credit qualified Ọ̀rẹ́ streak", error));
           await recordVerifiedPointsAward(userId, {
             activity: "ore",
             meaningfulLearnerAiExchanges: 3,
