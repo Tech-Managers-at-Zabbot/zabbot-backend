@@ -29,6 +29,39 @@ router.get("/my-points", generalAuthFunction, async (request: any, response) => 
 });
 
 
+// Internal-only attestation for completed Òwe audio generation. The browser
+// cannot synthesize the server-only HMAC required for this endpoint.
+router.post("/owe-speech-attestation", generalAuthFunction, async (request: any, response) => {
+  if (process.env.ZABBOT_POINTS_V1_ENFORCE !== "true") {
+    response.status(404).json({ message: "Òwe points are not enabled" });
+    return;
+  }
+  const token = typeof request.headers.authorization === "string"
+    ? request.headers.authorization.replace(/^Bearer\\s+/i, "") : "";
+  const eventId = request.body?.eventId;
+  const timestamp = request.body?.timestamp;
+  const signature = request.headers["x-zabbot-owe-attestation"];
+  try {
+    const { verifyOweServerAttestation, recordAttestedOweSpeech } =
+      await import("../services/leaderboardServices/owePoints.service");
+    if (!verifyOweServerAttestation(token, eventId, timestamp, signature)) {
+      response.status(403).json({ message: "Unverified speech completion" });
+      return;
+    }
+    const userId = request.user?.userId;
+    if (typeof userId !== "string" || !userId) {
+      response.status(401).json({ message: "Authentication required" });
+      return;
+    }
+    const result = await recordAttestedOweSpeech(userId, eventId, timestamp);
+    response.setHeader("Cache-Control", "no-store");
+    response.json({ data: result });
+  } catch (error) {
+    console.error("Unable to verify Òwe speech event", error);
+    response.status(500).json({ message: "Unable to record listening points" });
+  }
+});
+
 router.post(
   "/update-user-leaderboard",
   generalAuthFunction,
