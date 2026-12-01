@@ -27,6 +27,10 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: "20"
+      - name: Install native canvas build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libcairo2-dev libpango1.0-dev libjpeg-dev libgif-dev librsvg2-dev libpixman-1-dev
       - name: Install build dependencies without migrations
         shell: bash
         run: |
@@ -50,6 +54,8 @@ jobs:
         run: npx ts-node shared/admin-alerts/alertPolicy.test.ts
       - name: Verify admin alert outbox user validation
         run: npx ts-node shared/admin-alerts/workerUser.test.ts
+      - name: Subscriber achievement leaderboard policy regression tests
+        run: npx ts-node shared/leaderboard/subscriberEligibility.test.ts
       - name: Run pure entitlement policy unit tests
         run: npx ts-node shared/subscription-gating/entitlementDecision.test.ts
       - name: Run Express endpoint authorization integration tests (mocked database)
