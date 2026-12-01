@@ -1,4 +1,4 @@
-import { logVerifiedLearningActivity } from "../../../user-service/src/services/userServices/streak.service";
+import { logVerifiedLearningActivity } from "../../../shared/achievements/verifiedActivity";
 import fsPromises from "fs/promises";
 import { decode } from "node-wav";
 import Ffmpeg from "fluent-ffmpeg";
