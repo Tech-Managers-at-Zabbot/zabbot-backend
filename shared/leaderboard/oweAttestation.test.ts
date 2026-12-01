@@ -13,8 +13,9 @@ test("Òwe accepts correctly signed events only with a configured secret", () =>
     const now = 1796070000000;
     const signature = createHmac("sha256", secret)
       .update(token + "\n" + id + "\n" + now + "\nowe-playback").digest("hex");
-    assert.equal(verifyOweServerAttestation(token, id, now, signature, now), true);
-    assert.equal(verifyOweServerAttestation("different-user", id, now, signature, now), false);
+    assert.equal(verifyOweServerAttestation(token, id, now, signature, now + 1500), true);
+    assert.equal(verifyOweServerAttestation(token, id, now, signature, now), false);
+    assert.equal(verifyOweServerAttestation("different-user", id, now, signature, now + 1500), false);
     assert.equal(verifyOweServerAttestation(token, randomUUID(), now, signature, now), false);
     assert.equal(verifyOweServerAttestation(token, id, now - 1000000, signature, now), false);
     assert.equal(verifyOweServerAttestation(token, id, now, "bad-signature", now), false);
