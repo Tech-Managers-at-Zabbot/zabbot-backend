@@ -37,7 +37,7 @@ router.post("/owe-speech-attestation", generalAuthFunction, async (request: any,
     return;
   }
   const token = typeof request.headers.authorization === "string"
-    ? request.headers.authorization.replace(/^Bearer\\s+/i, "") : "";
+    ? request.headers.authorization.replace(/^Bearer\s+/i, "") : "";
   const eventId = request.body?.eventId;
   const timestamp = request.body?.timestamp;
   const signature = request.headers["x-zabbot-owe-attestation"];
