@@ -1,8 +1,12 @@
-export type AlertType = "registration" | "subscription";
+export type AlertType = "registration" | "subscription" | "name_change";
 
 export function alertEventKey(kind: AlertType, userId: string, referenceId?: string): string {
   if (!userId) throw new Error("Missing user ID");
   if (kind === "registration") return `registration:${userId}`;
+  if (kind === "name_change") {
+    if (!referenceId) throw new Error("Missing unique name-change event ID");
+    return `name_change:${referenceId}`;
+  }
   if (!referenceId) throw new Error("Missing checkout transaction ID");
   return `subscription:${referenceId}`;
 }
