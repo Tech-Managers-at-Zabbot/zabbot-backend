@@ -12,7 +12,7 @@ export async function submitVerifiedQuizAnswer(
   userId: string,
   questionId: string,
   userAnswer: string,
-): Promise<{ isCorrect: boolean; attemptNumber: number; pointsAwarded: number; completed: boolean }> {
+): Promise<{ isCorrect: boolean; attemptNumber: number; pointsAwarded: number; completed: boolean; revealedAnswer: string | null }> {
   if (process.env.ZABBOT_POINTS_V1_ENFORCE !== "true") {
     throw new Error("Server-controlled quiz scoring is disabled");
   }
@@ -45,6 +45,7 @@ export async function submitVerifiedQuizAnswer(
         attemptNumber: past.length,
         pointsAwarded: 0,
         completed: true,
+        revealedAnswer: null,
       };
     }
 
@@ -86,6 +87,7 @@ export async function submitVerifiedQuizAnswer(
     return {
       isCorrect, attemptNumber, pointsAwarded,
       completed: isCorrect || attemptNumber >= 3,
+      revealedAnswer: !isCorrect && attemptNumber >= 3 ? expected : null,
     };
   });
 }
