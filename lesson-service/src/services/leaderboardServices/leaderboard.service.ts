@@ -1,3 +1,4 @@
+import { logVerifiedLearningActivity } from "../../../../user-service/src/services/userServices/streak.service";
 import {
   errorUtilities,
   responseUtilities,
@@ -174,6 +175,12 @@ export const updateUserLeaderBoardScoresService =
           { transaction: t },
         );
       });
+      // Only a reported completed quiz (not passive visits, listening or score-only
+      // updates) can credit a quiz activity. Existing score validation is unchanged.
+      if (quizCompleted === true) {
+        await logVerifiedLearningActivity(userId).catch(error =>
+          console.error("Unable to credit completed quiz achievement", error));
+      }
       return responseUtilities.handleServicesResponse(
         StatusCodes.OK,
         CourseResponses.PROCESS_SUCCESSFUL,
