@@ -1,4 +1,4 @@
-import { QueryTypes } from "sequelize";
+import { QueryTypes, type Transaction } from "sequelize";
 import { users_service_db } from "../../config/databases";
 import Users from "../entities/user-service-entities/users/users.entities";
 import { localDay } from "../achievements/streakProgress";
@@ -12,11 +12,12 @@ import { decidePointsAward, type VerifiedPointsEvidence } from "./pointsAwardPol
 export async function recordVerifiedPointsAward(
   userId: string,
   serverVerifiedEvidence: VerifiedPointsEvidence,
+  suppliedTransaction?: Transaction,
 ): Promise<{ awarded: boolean; points: number }> {
   if (process.env.ZABBOT_POINTS_V1_ENFORCE !== "true") {
     return { awarded: false, points: 0 };
   }
-  return users_service_db.transaction(async transaction => {
+  const execute = async (transaction: Transaction) => {
     const user = await Users.findByPk(userId, {
       transaction,
       lock: transaction.LOCK.UPDATE,
@@ -98,7 +99,8 @@ export async function recordVerifiedPointsAward(
     );
     if (!updated.length) throw new Error("Unable to update the learner's leaderboard");
     return { awarded: true, points: decision.points };
-  });
+  };
+  return suppliedTransaction ? execute(suppliedTransaction) : users_service_db.transaction(execute);
 }
 
 /** Read-only, authenticated caller must use its JWT userId. */
