@@ -51,7 +51,7 @@ jobs:
       - name: Verify admin alert outbox user validation
         run: npx ts-node shared/admin-alerts/workerUser.test.ts
       - name: Verified learning streak and achievement milestone regression tests
-        run: npx ts-node user-service/src/services/userServices/streakProgress.test.ts
+        run: npx ts-node shared/achievements/streakProgress.test.ts
       - name: Subscriber achievement leaderboard policy regression tests
         run: npx ts-node shared/leaderboard/subscriberEligibility.test.ts
       - name: Run pure entitlement policy unit tests
