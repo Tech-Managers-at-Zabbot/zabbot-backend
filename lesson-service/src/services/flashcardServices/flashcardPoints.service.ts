@@ -48,10 +48,10 @@ export async function recordFlashcardReveal(
     // One card at a time; a request burst is not proof of deliberate study.
     const last = previous[0]?.revealedAt;
     if (last && Date.now() - new Date(last).getTime() < 1000) {
-      return { distinctCards: previous.length, awarded: false, newCard: false };
+      return { distinctCards: previous.length, awarded: false, newCard: false, retryAfterMs: 1000 - (Date.now() - new Date(last).getTime()) };
     }
     if (previous.some(row => row.flashcardId === flashcardId)) {
-      return { distinctCards: previous.length, awarded: false };
+      return { distinctCards: previous.length, awarded: false, newCard: false, retryAfterMs: 0 };
     }
     await users_service_db.query(
       `INSERT INTO public.points_flashcard_reveals ("sessionId", "flashcardId")
@@ -73,7 +73,7 @@ export async function recordFlashcardReveal(
         { replacements: { userId, sessionId, awarded }, transaction: t },
       );
     }
-    return { distinctCards, awarded, newCard: true };
+    return { distinctCards, awarded, newCard: true, retryAfterMs: 0 };
   });
   // Once five distinct cards are studied, this is a valid learning activity
   // for achievements even when the daily points category is already capped.
@@ -81,5 +81,5 @@ export async function recordFlashcardReveal(
     await logVerifiedLearningActivity(userId).catch(error =>
       console.error("Unable to credit completed flashcard streak", error));
   }
-  return { distinctCards: result.distinctCards, awarded: result.awarded };
+  return { distinctCards: result.distinctCards, awarded: result.awarded, accepted: result.newCard, retryAfterMs: result.retryAfterMs };
 }
