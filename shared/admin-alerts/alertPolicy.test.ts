@@ -7,6 +7,10 @@ test("registration and checkout event keys are deterministic", () => {
   assert.equal(alertEventKey("registration", "user-1"), alertEventKey("registration", "user-1"));
   assert.equal(alertEventKey("subscription", "user-1", "txn-2"), "subscription:txn-2");
   assert.throws(() => alertEventKey("subscription", "user-1"), /Missing checkout/);
+  assert.equal(alertEventKey("name_change", "user-1", "evt-1"), "name_change:evt-1");
+  assert.notEqual(alertEventKey("name_change", "user-1", "evt-1"),
+                  alertEventKey("name_change", "user-1", "evt-2"));
+  assert.throws(() => alertEventKey("name_change", "user-1"), /Missing unique/);
 });
 test("new checkout alerts exclude pending, failed and renewals", () => {
   assert.equal(isNewCompletedCheckout({ transactionType: "subscription", status: "trialing" }), true);

@@ -10,6 +10,8 @@ class UserLeaderboard
   public userId!: string;
   public username?: string;
   public avatar?: string;
+  public isVisible!: boolean;
+  public moderationReason?: string | null;
 
   public dailyScore!: number;
   public weeklyScore!: number;
@@ -54,6 +56,15 @@ UserLeaderboard.init(
       allowNull: true,
     },
 
+    isVisible: {
+      type: DataTypes.BOOLEAN,
+      allowNull: false,
+      defaultValue: true,
+    },
+    moderationReason: {
+      type: DataTypes.TEXT,
+      allowNull: true,
+    },
     // Scores
     dailyScore: {
       type: DataTypes.INTEGER,
