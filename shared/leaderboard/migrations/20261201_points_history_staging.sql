@@ -1,0 +1,44 @@
+-- DRAFT STAGING migration. Apply to STAGING only after reviewing the
+-- server-side award integration. Never run against production as part of this PR.
+-- Additive: does NOT modify existing user_leaderboard points or achievements.
+BEGIN;
+
+CREATE TABLE IF NOT EXISTS public.points_history (
+  id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+  "userId" uuid NOT NULL REFERENCES public.users(id) ON DELETE RESTRICT,
+  "activityType" text NOT NULL CHECK ("activityType" IN (
+    'word_of_the_day', 'flashcards', 'para', 'ore', 'owe', 'quiz'
+  )),
+  points integer NOT NULL CHECK (
+    ("activityType" = 'quiz' AND points = 1) OR
+    ("activityType" <> 'quiz' AND points = 5)
+  ),
+  "activityReference" text NOT NULL CHECK (length(trim("activityReference")) > 0),
+  "awardLocalDate" date,
+  "learnerTimeZone" text NOT NULL,
+  "ruleVersion" text NOT NULL,
+  "awardedAt" timestamptz NOT NULL DEFAULT now(),
+  CONSTRAINT points_history_date_kind CHECK (
+    ("activityType" = 'quiz' AND "awardLocalDate" IS NULL) OR
+    ("activityType" <> 'quiz' AND "awardLocalDate" IS NOT NULL)
+  )
+);
+
+-- Limit each non-quiz category to five points per learner-local calendar day.
+-- The UNIQUE index (not a prior lookup) handles concurrent duplicate requests.
+CREATE UNIQUE INDEX IF NOT EXISTS points_history_activity_daily_once
+  ON public.points_history ("userId", "activityType", "awardLocalDate")
+  WHERE "activityType" <> 'quiz';
+
+-- A quiz question can earn one point ONCE PER LEARNER across all sessions/days.
+CREATE UNIQUE INDEX IF NOT EXISTS points_history_quiz_question_once
+  ON public.points_history ("userId", "activityReference")
+  WHERE "activityType" = 'quiz';
+
+CREATE INDEX IF NOT EXISTS points_history_user_date
+  ON public.points_history ("userId", "awardedAt" DESC);
+
+CREATE INDEX IF NOT EXISTS points_history_user_category
+  ON public.points_history ("userId", "activityType");
+
+COMMIT;
