@@ -4,6 +4,8 @@ export interface UserLeaderboardAttributes {
   userId: string;
   username?: string;
   avatar?: string;
+  isVisible?: boolean;
+  moderationReason?: string | null;
   
   // Scores
   dailyScore: number;
