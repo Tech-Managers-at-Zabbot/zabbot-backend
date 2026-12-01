@@ -123,7 +123,12 @@ const getLessonWithContents = errorUtilities.withServiceErrorHandling(
       }),
     );
 
-    const lessonQuizzes = await quizRepositories.getQuizzes({ lessonId });
+    const lessonQuizzesData = await quizRepositories.getQuizzes({ lessonId });
+    // QuizRenderer receives lesson-detail data. Under server-side scoring,
+    // never expose correct answers before server validation.
+    const lessonQuizzes = process.env.ZABBOT_POINTS_V1_ENFORCE === "true"
+      ? lessonQuizzesData.map(({ correctOption, correctAnswer, ...safe }) => safe)
+      : lessonQuizzesData;
 
     return responseUtilities.handleServicesResponse(
       StatusCodes.OK,
