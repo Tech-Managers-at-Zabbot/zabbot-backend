@@ -135,6 +135,7 @@ const userRepositories = {
         longestStreak: userData.longestStreak,
         lastStreakDate: userData.lastStreakDate,
         badges: userData.badges,
+        firstVerifiedActivityAt: userData.firstVerifiedActivityAt,
       };
     } catch (error: any) {
       throw new Error(`Error fetching User(s): ${error.message}`);
