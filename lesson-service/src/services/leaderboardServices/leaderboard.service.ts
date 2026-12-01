@@ -1,4 +1,4 @@
-import { logVerifiedLearningActivity } from "../../../../user-service/src/services/userServices/streak.service";
+import { logVerifiedLearningActivity } from "../../../../shared/achievements/verifiedActivity";
 import {
   errorUtilities,
   responseUtilities,
