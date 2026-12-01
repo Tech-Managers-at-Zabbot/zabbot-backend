@@ -4,6 +4,7 @@ import { users_service_db } from "../../../../config/databases";
 import Users from "../../../../shared/entities/user-service-entities/users/users.entities";
 import { localDay } from "../../../../shared/achievements/streakProgress";
 import { recordVerifiedPointsAward } from "../../../../shared/leaderboard/pointsLedger.service";
+import { logVerifiedLearningActivity } from "../../../../shared/achievements/verifiedActivity";
 
 /** The signature covers the caller's access token and a unique TTS completion. */
 /**
@@ -13,7 +14,7 @@ import { recordVerifiedPointsAward } from "../../../../shared/leaderboard/points
 export async function recordAttestedOweSpeech(
   userId: string, eventId: string, generationTimestamp: number,
 ): Promise<{ counted: boolean; completedToday: number; awarded: boolean }> {
-  return users_service_db.transaction(async transaction => {
+  const result = await users_service_db.transaction(async transaction => {
     const user = await Users.findByPk(userId, {
       transaction, lock: transaction.LOCK.UPDATE,
     });
@@ -51,4 +52,11 @@ export async function recordAttestedOweSpeech(
     }
     return { counted: inserted.length > 0, completedToday, awarded };
   });
+  // Streaks remain independent of points and are backed by a fresh,
+  // server-attested successful audio generation.
+  if (result.counted && result.completedToday >= 3) {
+    await logVerifiedLearningActivity(userId).catch(error =>
+      console.error("Unable to credit completed Òwe listening streak", error));
+  }
+  return result;
 }
