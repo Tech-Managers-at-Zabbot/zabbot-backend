@@ -7,7 +7,12 @@ import { CourseResponses } from "../../responses/responses";
 import { v4 } from "uuid";
 import Users from "../../../../shared/entities/user-service-entities/users/users.entities";
 import UserLeaderboard from "../../../../shared/entities/user-service-entities/leaderboard/leaderboard.entities";
-import { Op } from "sequelize";
+import { Op, QueryTypes } from "sequelize";
+import {
+  PUBLIC_LEADERBOARD_ELIGIBILITY_SQL,
+  leaderboardScoreColumn,
+  leaderboardLimit,
+} from "../../../../shared/leaderboard/subscriberEligibility";
 
 interface UpdateLeaderboardParams {
   userId: string;
@@ -91,18 +96,30 @@ export const updateUserLeaderBoardScoresService =
       // 3️⃣ Transaction for atomic update
       await UserLeaderboard.sequelize.transaction(async (t) => {
         // Lock row for update to prevent race conditions
-        const leaderboard = await UserLeaderboard.findOne({
+        // Google/legacy accounts can be missing the registration-created row.
+        // Create it lazily on the first score update, without granting public
+        // leaderboard eligibility before a qualifying subscription checkout.
+        const [leaderboard] = await UserLeaderboard.findOrCreate({
           where: { userId },
+          defaults: {
+            id: v4(),
+            userId,
+            username: `${user.firstName} ${user.lastName}`,
+            avatar: user.profilePicture,
+            dailyScore: 0,
+            weeklyScore: 0,
+            allTimeScore: 0,
+            quizzesCompleted: 0,
+            quizzesCorrect: 0,
+            dailyWordsListened: 0,
+            lastUpdated: now,
+            lastUpdatedDate: dayStart,
+            lastUpdatedWeek: weekStart,
+            dayStartDate: dayStart,
+            weekStartDate: weekStart,
+          },
           transaction: t,
-          lock: t.LOCK.UPDATE,
         });
-
-        if (!leaderboard) {
-          throw errorUtilities.createError(
-            "Leaderboard record not found",
-            StatusCodes.NotFound,
-          );
-        }
 
         // 4️⃣ Prepare reset if needed
         const resetData: Partial<typeof leaderboard> = {};
@@ -212,26 +229,47 @@ const getUserLeaderboardPositionService =
       where: { userId },
     });
 
-    // Calculate ranks
-    const dailyRank =
-      (await UserLeaderboard.count({
-        where: { dailyScore: { [Op.gt]: newUserLeaderboard.dailyScore } },
-      })) + 1;
-
-    const weeklyRank =
-      (await UserLeaderboard.count({
-        where: { weeklyScore: { [Op.gt]: newUserLeaderboard.weeklyScore } },
-      })) + 1;
-
-    const allTimeRank =
-      (await UserLeaderboard.count({
-        where: { allTimeScore: { [Op.gt]: newUserLeaderboard.allTimeScore } },
-      })) + 1;
-
-    await UserLeaderboard.update(
-      { dailyRank, weeklyRank, allTimeRank },
-      { where: { userId } },
+    // Public rank reflects only learners who have ever completed a qualifying
+    // subscription/trial checkout; preserve existing scores and all-time history.
+    const rankRows = await UserLeaderboard.sequelize!.query<{
+      dailyRank: number | string;
+      weeklyRank: number | string;
+      allTimeRank: number | string;
+    }>(
+      `SELECT
+         (SELECT COUNT(*) + 1 FROM public.user_leaderboard l
+           WHERE l."dailyScore" > :dailyScore AND ${PUBLIC_LEADERBOARD_ELIGIBILITY_SQL}) AS "dailyRank",
+         (SELECT COUNT(*) + 1 FROM public.user_leaderboard l
+           WHERE l."weeklyScore" > :weeklyScore AND ${PUBLIC_LEADERBOARD_ELIGIBILITY_SQL}) AS "weeklyRank",
+         (SELECT COUNT(*) + 1 FROM public.user_leaderboard l
+           WHERE l."allTimeScore" > :allTimeScore AND ${PUBLIC_LEADERBOARD_ELIGIBILITY_SQL}) AS "allTimeRank"
+      `,
+      {
+        replacements: {
+          dailyScore: newUserLeaderboard.dailyScore,
+          weeklyScore: newUserLeaderboard.weeklyScore,
+          allTimeScore: newUserLeaderboard.allTimeScore,
+        },
+        type: QueryTypes.SELECT,
+      },
     );
+    const eligibleRows = await UserLeaderboard.sequelize!.query<{ eligible: boolean }>(
+      `SELECT (${PUBLIC_LEADERBOARD_ELIGIBILITY_SQL}) AS eligible
+         FROM public.user_leaderboard l
+        WHERE l."userId" = :userId`,
+      { replacements: { userId }, type: QueryTypes.SELECT },
+    );
+    const eligible = eligibleRows[0]?.eligible === true;
+    const dailyRank = eligible ? Number(rankRows[0]?.dailyRank) : null;
+    const weeklyRank = eligible ? Number(rankRows[0]?.weeklyRank) : null;
+    const allTimeRank = eligible ? Number(rankRows[0]?.allTimeRank) : null;
+
+    if (eligible) {
+      await UserLeaderboard.update(
+        { dailyRank: dailyRank!, weeklyRank: weeklyRank!, allTimeRank: allTimeRank! },
+        { where: { userId } },
+      );
+    }
 
     return responseUtilities.handleServicesResponse(
       StatusCodes.OK,
@@ -277,20 +315,26 @@ const getAllLeaderboardDataService = errorUtilities.withServiceErrorHandling(
           ? "weeklyScore"
           : "allTimeScore";
 
-    const leaderboard = await UserLeaderboard.findAll({
-      order: [[scoreField, "DESC"]],
-      limit,
-      raw: true,
-      attributes: [
-        "id",
-        "userId",
-        "username",
-        "avatar",
-        "dailyScore",
-        "weeklyScore",
-        "allTimeScore",
-      ],
-    });
+    const leaderboard = await UserLeaderboard.sequelize!.query<{
+      id: string;
+      userId: string;
+      username: string | null;
+      avatar: string | null;
+      dailyScore: number;
+      weeklyScore: number;
+      allTimeScore: number;
+    }>(
+      `SELECT l.id, l."userId", l.username, l.avatar,
+              l."dailyScore", l."weeklyScore", l."allTimeScore"
+         FROM public.user_leaderboard l
+        WHERE ${PUBLIC_LEADERBOARD_ELIGIBILITY_SQL}
+        ORDER BY ${leaderboardScoreColumn(period)} DESC, l."userId" ASC
+        LIMIT :limit`,
+      {
+        replacements: { limit: leaderboardLimit(limit) },
+        type: QueryTypes.SELECT,
+      },
+    );
 
     const formattedLeaderboard = leaderboard.map((entry, index) => {
       const rank = index + 1;
