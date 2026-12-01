@@ -4,6 +4,7 @@ import Users from "../../../../shared/entities/user-service-entities/users/users
 import Quizzes from "../../../../shared/entities/lesson-service-entities/quiz/quiz";
 import { recordVerifiedPointsAward } from "../../../../shared/leaderboard/pointsLedger.service";
 import { logVerifiedLearningActivity } from "../../../../shared/achievements/verifiedActivity";
+import { decideQuizScoringMode } from "../../../../shared/leaderboard/quizScoringRules";
 
 const normalize = (answer: string) =>
   answer.normalize("NFD").replace(/[\u0300-\u036f]/g, "").trim().toLocaleLowerCase("en");
@@ -67,11 +68,9 @@ export async function submitVerifiedQuizAnswer(
       { replacements: { userId, questionId }, transaction, type: QueryTypes.SELECT },
     );
 
-    const wasComplete = prior.some(row => row.isCorrect) ||
-      attempts.some(row => row.isCorrect) || attempts.length >= 3;
     const correct = gradeAnswer(quiz, userAnswer);
-
-    if (wasComplete || prior.length > 0) {
+    const scoring = decideQuizScoringMode(prior.length > 0, attempts, correct);
+    if (scoring.practiceMode) {
       // Practice must remain available, but it must NOT earn a new first-try
       // reward, overwrite a previously earned answer, or consume more scored
       // attempts. Existing prior answers are treated as historical progress.
@@ -84,7 +83,7 @@ export async function submitVerifiedQuizAnswer(
         practiceMode: true,
       };
     }
-    const attemptNumber = attempts.length + 1;
+    const attemptNumber = scoring.nextAttemptNumber;
     await users_service_db.query(
       `INSERT INTO public.quiz_question_attempts
           ("userId", "quizId", "attemptNumber", "userAnswer", "isCorrect", "attemptedAt")
@@ -95,7 +94,7 @@ export async function submitVerifiedQuizAnswer(
 
     const completed = correct || attemptNumber >= 3;
     let pointsAwarded = 0;
-    if (attemptNumber === 1 && correct) {
+    if (scoring.firstAttemptAwardEligible) {
       const award = await recordVerifiedPointsAward(userId, {
         activity: "quiz", questionId, firstAttempt: true, correct: true,
       }, transaction);
