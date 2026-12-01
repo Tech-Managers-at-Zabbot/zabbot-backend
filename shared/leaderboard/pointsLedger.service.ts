@@ -170,6 +170,7 @@ export async function getMyPoints(userId: string, limit = 20, offset = 0) {
   const allTime = Number(previous[0]?.allTimeScore || 0);
   const itemizedAllTime = Number(periods[0]?.itemizedAllTime || 0);
   return {
+    learnerTimeZone: zone,
     totalHistory,
     nextOffset,
     today: Number(periods[0]?.today || 0),
