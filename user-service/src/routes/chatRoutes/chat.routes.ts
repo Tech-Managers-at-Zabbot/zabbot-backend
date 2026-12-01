@@ -1,3 +1,4 @@
+import { logVerifiedLearningActivity } from "../../../../shared/achievements/verifiedActivity";
 import express, { Request, Response } from "express";
 import { randomUUID } from "crypto";
 import { QueryTypes } from "sequelize";
@@ -391,6 +392,8 @@ router.post("/conversations/:conversationId/send", ...(enforceChat ? [requirePre
     });
 
     completed = true;
+    await logVerifiedLearningActivity(userId).catch(error =>
+      console.error("Unable to credit completed AI conversation", error));
     const used = Number(reservation[0].used_count);
     res.setHeader("Cache-Control", "no-store");
     res.json({
