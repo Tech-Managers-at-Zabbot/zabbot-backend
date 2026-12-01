@@ -56,4 +56,22 @@ CREATE TABLE IF NOT EXISTS public.quiz_question_attempts (
 CREATE INDEX IF NOT EXISTS quiz_question_attempts_user_quiz
   ON public.quiz_question_attempts ("userId", "quizId", "attemptedAt");
 
+-- Auditable flashcard session evidence. All evidence is recorded by the
+-- authenticated backend, never accepted as an aggregate count from a client.
+CREATE TABLE IF NOT EXISTS public.points_flashcard_sessions (
+  id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+  "userId" uuid NOT NULL REFERENCES public.users(id) ON DELETE RESTRICT,
+  "startedAt" timestamptz NOT NULL DEFAULT now(),
+  "finishedAt" timestamptz,
+  "awardedAt" timestamptz
+);
+CREATE TABLE IF NOT EXISTS public.points_flashcard_reveals (
+  "sessionId" uuid NOT NULL REFERENCES public.points_flashcard_sessions(id) ON DELETE RESTRICT,
+  "flashcardId" uuid NOT NULL REFERENCES public.flashcards(id) ON DELETE RESTRICT,
+  "revealedAt" timestamptz NOT NULL DEFAULT now(),
+  PRIMARY KEY ("sessionId", "flashcardId")
+);
+CREATE INDEX IF NOT EXISTS points_flashcards_user_sessions
+  ON public.points_flashcard_sessions ("userId", "startedAt" DESC);
+
 COMMIT;
