@@ -56,3 +56,62 @@ an unaudited public request.
    and production promotion safety.
 
 No production promotion without STAGING validation and explicit approval.
+
+
+## Implementation progress (December 1, 2026)
+
+The isolated draft now contains server-side award integrations for all six
+approved earning categories:
+
+| Category | Authoritative evidence |
+| --- | --- |
+| Word of the Day | Atomic first completed daily audio goal for the authenticated learner |
+| Flashcards | Five distinct card-reveal events in one authenticated, unexpired study session |
+| Pàrà | Successful pronunciation comparison with valid scored feedback |
+| Ọ̀rẹ́ | Three nontrivial distinct learner messages and three persisted AI replies, in a single owned conversation on the same learner-local day |
+| Òwe | Three unique, successfully generated TTS responses, each attested by the Next server with an HMAC covering the learner access token, event UUID, and short-lived timestamp |
+| Quiz | Correct answer to a canonical question on the first persisted server-graded attempt, once per learner |
+
+Quiz answer keys are removed from the learner lesson/quiz APIs when scoring
+v1 is activated. The frontend uses the server grading result. Existing
+Word-of-the-Day and quiz client-supplied score updates are suppressed under
+the matching frontend feature flag. Duplicate and concurrent grants are
+arbitrated by the database's unique constraints.
+
+Achievement streak updates remain independent of leaderboard points.
+Only a newly verified completion contributes to a streak; no reward is
+granted merely for opening an activity.
+
+### STAGING configuration (do not set TRUE before migration and acceptance tests)
+
+Backend:
+- `ZABBOT_POINTS_V1_ENFORCE=false` (new award integrations, disables legacy direct client scoring when TRUE)
+- `ZABBOT_POINTS_V1_READS_ENABLED=false` (authenticated /my-points history, after migration)
+- `ZABBOT_POINTS_OWE_ATTESTATION_SECRET` (random shared server-only secret, >=32 bytes; same value on backend and Next frontend)
+
+Next frontend:
+- `NEXT_PUBLIC_ZABBOT_MY_POINTS_V1_ENABLED=false` (dashboard card and server-graded quiz flow)
+- `ZABBOT_POINTS_V1_ENFORCE=false` (server-only successful Òwe speech callback)
+- `ZABBOT_POINTS_OWE_ATTESTATION_SECRET` (the same server-only signing secret)
+- `ZABBOT_API_INTERNAL_URL` (optional trusted backend base URL; otherwise uses NEXT_PUBLIC_API_URL)
+
+**Deployment order:** merge draft PRs into STAGING only after successful
+review and static CI; apply the additive ledger migration to STAGING Neon;
+verify table/index constraints before enabling backend read-only flag.
+Enable backend scoring and frontend quiz/UI flags together in isolated
+STAGING settings. Verify no subscription bypass or accidental client-authoritative
+score update remains. Test replay, concurrent requests, DST boundaries,
+historical balances, six earning categories, quiz retries, and streak milestones.
+Only then propose an isolated PRODUCTION release.
+
+Do not apply the migration in PRODUCTION without a separately approved
+production release. Backend + frontend PRs stay draft until STAGING passes.
+
+### Invariant requiring staging integration tests
+
+The legacy leaderboard writer and dashboard used UTC reset boundaries.
+The new award writer and rank filters use learner-local calendar dates.
+Before enabling scoring, verify consistency of learner-local day/week
+from an actual STAGING Postgres database in multiple time zones.
+The new points ledger is additive: never backfill a fabricated legacy
+activity or reset existing all-time/achievements data.
