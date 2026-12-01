@@ -5,6 +5,8 @@ CREATE TABLE IF NOT EXISTS public.points_para_pending (
   id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
   "userId" uuid NOT NULL REFERENCES public.users(id) ON DELETE RESTRICT,
   "activityReference" uuid NOT NULL,
+  "scoredAt" timestamptz NOT NULL DEFAULT NOW(),
+  "learnerTimeZone" text NOT NULL,
   "state" text NOT NULL DEFAULT 'pending' CHECK ("state" IN ('pending','processed')),
   "createdAt" timestamptz NOT NULL DEFAULT NOW(),
   "processedAt" timestamptz,
