@@ -1,30 +1,11 @@
-import { createHmac, timingSafeEqual } from "node:crypto";
 import { QueryTypes } from "sequelize";
+export { verifyOweServerAttestation } from "../../../../shared/leaderboard/oweAttestation";
 import { users_service_db } from "../../../../config/databases";
 import Users from "../../../../shared/entities/user-service-entities/users/users.entities";
 import { localDay } from "../../../../shared/achievements/streakProgress";
 import { recordVerifiedPointsAward } from "../../../../shared/leaderboard/pointsLedger.service";
 
 /** The signature covers the caller's access token and a unique TTS completion. */
-export function verifyOweServerAttestation(
-  bearerToken: string,
-  eventId: string,
-  timeMillis: number,
-  suppliedSignature: string,
-  now = Date.now(),
-): boolean {
-  const secret = process.env.ZABBOT_POINTS_OWE_ATTESTATION_SECRET;
-  if (!secret || secret.length < 32 || typeof bearerToken !== "string" ||
-      !/^[a-f0-9-]{36}$/i.test(eventId) ||
-      !Number.isSafeInteger(timeMillis) ||
-      Math.abs(now - timeMillis) > 90_000 ||
-      !/^[a-f0-9]{64}$/i.test(suppliedSignature)) return false;
-  const expected = createHmac("sha256", secret)
-    .update(bearerToken + "\n" + eventId + "\n" + timeMillis)
-    .digest();
-  return timingSafeEqual(expected, Buffer.from(suppliedSignature, "hex"));
-}
-
 /**
  * Invoked ONLY by the private, authenticated server-to-server callback after
  * successful TTS generation. Never award a client-supplied click count.
