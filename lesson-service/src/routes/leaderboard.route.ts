@@ -36,11 +36,8 @@ router.get("/my-points", generalAuthFunction, async (request: any, response) => 
 router.get("/owe-speech-access",
   generalAuthFunction,
   requirePremiumEntitlement,
-  (request: any, response) => {
-    if (process.env.ZABBOT_POINTS_V1_ENFORCE !== "true") {
-      response.status(404).json({ code: "OWE_UNAVAILABLE" });
-      return;
-    }
+  (_request: any, response) => {
+    // Premium speech remains usable even if points scoring is rolled back.
     response.setHeader("Cache-Control", "no-store");
     response.status(200).json({ permitted: true });
   },
