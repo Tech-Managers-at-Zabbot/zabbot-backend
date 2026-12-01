@@ -323,3 +323,29 @@ test("STAGING Flashcards three-card preview authorizes bulk and scoped GET, deni
     });
   }
 });
+
+test("premium Òwe TTS access is checked BEFORE speech generation even if gating rollout is off", async () => {
+  const oldPoints = process.env.ZABBOT_POINTS_V1_ENFORCE;
+  const oldGating = process.env.ZABBOT_SUBSCRIPTION_GATING_ENFORCE;
+  process.env.ZABBOT_POINTS_V1_ENFORCE = "true";
+  process.env.ZABBOT_SUBSCRIPTION_GATING_ENFORCE = "false";
+  try {
+    const route = loadRoute("../../lesson-service/src/routes/leaderboard.route");
+    await withApp("/leaderboard", route, async base => {
+      assert.equal((await request(base, "/owe-speech-access", null)).status, 401);
+      assertDenied(await request(base, "/owe-speech-access", "free"), 403, "SUBSCRIPTION_REQUIRED");
+      assert.equal((await request(base, "/owe-speech-access", "paid")).status, 200);
+      assert.equal((await request(base, "/owe-speech-access", "admin-user", "GET", undefined, "admin")).status, 200);
+      assertDenied(await request(base, "/owe-speech-access", "outage"), 503, "ENTITLEMENT_UNAVAILABLE");
+    });
+    process.env.ZABBOT_POINTS_V1_ENFORCE = "false";
+    await withApp("/leaderboard", route, async base => {
+      assert.equal((await request(base, "/owe-speech-access", "paid")).status, 404);
+    });
+  } finally {
+    if (oldPoints === undefined) delete process.env.ZABBOT_POINTS_V1_ENFORCE;
+    else process.env.ZABBOT_POINTS_V1_ENFORCE = oldPoints;
+    if (oldGating === undefined) delete process.env.ZABBOT_SUBSCRIPTION_GATING_ENFORCE;
+    else process.env.ZABBOT_SUBSCRIPTION_GATING_ENFORCE = oldGating;
+  }
+});
