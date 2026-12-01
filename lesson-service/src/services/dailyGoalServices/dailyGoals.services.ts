@@ -90,24 +90,31 @@ const completionOfDailyGoals = errorUtilities.withServiceErrorHandling(
 
         // Atomic false -> true transition. Concurrent submissions/replays
         // cannot create multiple daily completions or milestone awards.
-        const [changed] = await UserDailyGoals.update(
-            { isCompleted: true, percentageCompletion: 100 },
-            { where: { id: goalId, userId, isCompleted: false, date: today } }
-        );
+        const changeGoal = async (transaction?: import("sequelize").Transaction) => {
+            const [count] = await UserDailyGoals.update(
+                { isCompleted: true, percentageCompletion: 100 },
+                { where: { id: goalId, userId, isCompleted: false, date: today }, transaction }
+            );
+            if (count === 1 && transaction) {
+                // Award and goal completion commit (or roll back) as ONE unit.
+                // A transient points failure no longer permanently loses a goal award.
+                await recordVerifiedPointsAward(userId, {
+                    activity: "word_of_the_day",
+                    completedCurrentDailyAudioGoal: true,
+                    referenceId: goalId
+                }, transaction);
+            }
+            return count;
+        };
+        const changed = process.env.ZABBOT_POINTS_V1_ENFORCE === "true"
+            ? await UserDailyGoals.sequelize!.transaction(changeGoal)
+            : await changeGoal();
         const completedGoal = await UserDailyGoals.findOne({ where: { userId, id: goalId } });
         if (changed === 1) {
-            // Reuse the server-side, per-local-day idempotent streak award.
-            // Do not undo a genuine goal completion if a separate award write fails.
+            // Achievement streak remains independent of points and retains
+            // the existing idempotent learner-local completion behavior.
             await logVerifiedLearningActivity(userId).catch(error =>
                 console.error("Unable to credit completed Word of the Day learning activity", error));
-            // Source of truth is the database's atomic first completion,
-            // never a client-provided score. Independent of streak credit.
-            await recordVerifiedPointsAward(userId, {
-                activity: "word_of_the_day",
-                completedCurrentDailyAudioGoal: true,
-                referenceId: goalId
-            }).catch(error =>
-                console.error("Unable to credit verified Word of the Day points", error));
         }
         return responseUtilities.handleServicesResponse(
             StatusCodes.OK,
