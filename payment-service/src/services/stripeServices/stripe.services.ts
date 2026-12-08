@@ -17,6 +17,7 @@ import {
 } from "../../../../shared/entities/payment-service-entities/transactions/transactions";
 import { SubscriptionStatus } from "../../../../shared/entities/payment-service-entities/subscriptions/userSubscriptions";
 import Stripe from "stripe";
+import { Op } from "sequelize";
 import { v4 } from "uuid";
 import { queueAdminAlert } from "../../../../shared/admin-alerts/outbox";
 import transactionsRepositories from "../../repositories/transationRepositories/transaction.repositories";
@@ -45,14 +46,23 @@ const createCheckoutSession = errorUtilities.withServiceErrorHandling(
       throw errorUtilities.createError("User not found", StatusCodes.NotFound);
     }
 
-    const activeSubscription = await userSubscriptionRepositories.getOne({
+    // Cancellation at period end stops renewal, not the existing access period.
+    // Keep the existing ACTIVE guard (including trials and lifetime). Check
+    // both statuses in one query so a transition to CANCELLING cannot bypass it.
+    const blockingSubscription = await userSubscriptionRepositories.getOne({
       userId,
-      status: SubscriptionStatus.ACTIVE,
+      [Op.or]: [
+        { status: SubscriptionStatus.ACTIVE },
+        {
+          status: SubscriptionStatus.CANCELLING,
+          endDate: { [Op.gt]: new Date() },
+        },
+      ],
     });
 
-    if (activeSubscription) {
+    if (blockingSubscription) {
       throw errorUtilities.createError(
-        "User already has an active subscription. Please cancel or wait for it to expire before starting another one.",
+        "You already have a subscription. You cannot start another subscription until your current subscription has ended.",
         StatusCodes.Conflict,
       );
     }
