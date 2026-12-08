@@ -73,7 +73,7 @@ function mockedRequire(request: string, parent: any, original: any) {
   if (request.endsWith("/contentFile/content-file")) return fakeModel(fakeAudioFiles);
   if (/\/controllers(?:\/|$)/.test(request) && parentFile.includes("/src/routes/")) {
     return new Proxy({ __esModule: true }, {
-      get: (_obj, prop) => prop === "__esModule" ? true : (prop === "quizController" || prop === "flashcardController") ? mockControllers : mockControllers[prop],
+      get: (_obj, prop) => prop === "__esModule" ? true : (prop === "quizController" || prop === "flashcardController" || prop === "leaderboardController") ? mockControllers : mockControllers[prop],
     });
   }
   if (request.endsWith("/validations") && parentFile.includes("/src/routes/")) {
@@ -321,5 +321,33 @@ test("STAGING Flashcards three-card preview authorizes bulk and scoped GET, deni
       if (original[index] === undefined) delete process.env[key];
       else process.env[key] = original[index];
     });
+  }
+});
+
+test("premium Òwe TTS access is checked BEFORE speech generation even if gating rollout is off", async () => {
+  const oldPoints = process.env.ZABBOT_POINTS_V1_ENFORCE;
+  const oldGating = process.env.ZABBOT_SUBSCRIPTION_GATING_ENFORCE;
+  process.env.ZABBOT_POINTS_V1_ENFORCE = "true";
+  process.env.ZABBOT_SUBSCRIPTION_GATING_ENFORCE = "false";
+  try {
+    const route = loadRoute("../../lesson-service/src/routes/leaderboard.route");
+    await withApp("/leaderboard", route, async base => {
+      assert.equal((await request(base, "/owe-speech-access", null)).status, 401);
+      assertDenied(await request(base, "/owe-speech-access", "free"), 403, "SUBSCRIPTION_REQUIRED");
+      assert.equal((await request(base, "/owe-speech-access", "paid")).status, 200);
+      assert.equal((await request(base, "/owe-speech-access", "admin-user", "GET", undefined, "admin")).status, 200);
+      assertDenied(await request(base, "/owe-speech-access", "outage"), 503, "ENTITLEMENT_UNAVAILABLE");
+    });
+    process.env.ZABBOT_POINTS_V1_ENFORCE = "false";
+    await withApp("/leaderboard", route, async base => {
+      // Scoring rollback must not disable the underlying paid Òwe learning feature.
+      assert.equal((await request(base, "/owe-speech-access", "paid")).status, 200);
+      assertDenied(await request(base, "/owe-speech-access", "free"), 403, "SUBSCRIPTION_REQUIRED");
+    });
+  } finally {
+    if (oldPoints === undefined) delete process.env.ZABBOT_POINTS_V1_ENFORCE;
+    else process.env.ZABBOT_POINTS_V1_ENFORCE = oldPoints;
+    if (oldGating === undefined) delete process.env.ZABBOT_SUBSCRIPTION_GATING_ENFORCE;
+    else process.env.ZABBOT_SUBSCRIPTION_GATING_ENFORCE = oldGating;
   }
 });

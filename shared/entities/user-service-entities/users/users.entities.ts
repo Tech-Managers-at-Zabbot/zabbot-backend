@@ -61,6 +61,7 @@ class Users extends Model<UserAttributes> implements UserAttributes {
     public longestStreak?: number;
     public lastStreakDate?: Date;
     public badges?: number;
+    public firstVerifiedActivityAt?: Date | null;
 }
 
 Users.init(
@@ -201,6 +202,10 @@ Users.init(
             type: DataTypes.INTEGER,
             allowNull: false,
             defaultValue: 0,
+        },
+        firstVerifiedActivityAt: {
+            type: DataTypes.DATE,
+            allowNull: true,
         },
         registerMethod: {
             type: DataTypes.ENUM(...Object.values(RegisterMethods)),
