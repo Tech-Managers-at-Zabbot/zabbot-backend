@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { decideQuizScoringMode } from "./quizScoringRules";
+import { decideQuizScoringMode, isQuizQuestionUuid } from "./quizScoringRules";
 
 test("first try correct earns one, but cannot be awarded twice", () => {
   assert.deepEqual(decideQuizScoringMode(null, [], true), {
@@ -54,4 +54,24 @@ test("second attempt correct is completed but earns zero", () => {
   ], true);
   assert.equal(state.firstAttemptAwardEligible, false);
   assert.equal(state.nextAttemptNumber, 2);
+});
+
+test("QZ-002: canonical five-group quiz UUIDs are accepted", () => {
+  for (const id of [
+    "65a467c0-952a-4242-be93-45000f891aee",
+    "65A467C0-952A-4242-BE93-45000F891AEE",
+    "00000000-0000-0000-0000-000000000000",
+  ]) assert.equal(isQuizQuestionUuid(id), true, id);
+});
+
+test("QZ-002: malformed quiz UUIDs are rejected", () => {
+  for (const id of [
+    "65a467c0-952a-4242-be93-1234-45000f891aee",
+    "65a467c0-952a-4242-45000f891aee",
+    "65a467c0-952a-4242-be93-45000f891ae",
+    "65a467c0-952a-4242-be93-45000f891aeg",
+    "65a467c0952a4242be9345000f891aee",
+    "65a467c0-952a-4242-be93-45000f891aee\n",
+    "", null, undefined, 42, {},
+  ]) assert.equal(isQuizQuestionUuid(id), false, String(id));
 });
