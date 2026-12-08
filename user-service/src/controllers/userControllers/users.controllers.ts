@@ -14,7 +14,7 @@ const safeProfileFields = [
   "id", "firstName", "lastName", "email", "role",
   "isVerified", "isActive", "isBlocked", "profilePicture",
   "country", "timeZone", "currentStreak", "longestStreak",
-  "lastStreakDate", "badges", "noOfSubscriptions",
+  "lastStreakDate", "badges", "firstVerifiedActivityAt", "noOfSubscriptions",
 ];
 
 const getSingleUser = errorUtilities.withControllerErrorHandling(

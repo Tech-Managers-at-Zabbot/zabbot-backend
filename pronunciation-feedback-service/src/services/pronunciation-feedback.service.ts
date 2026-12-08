@@ -1,3 +1,4 @@
+import { logVerifiedLearningActivity } from "../../../shared/achievements/verifiedActivity";
 import fsPromises from "fs/promises";
 import { decode } from "node-wav";
 import Ffmpeg from "fluent-ffmpeg";
@@ -556,6 +557,27 @@ const comparePronounciation = errorUtilities.withServiceErrorHandling(
         plotPath,
       ]);
 
+      await logVerifiedLearningActivity(userId).catch(error =>
+        console.error("Unable to credit completed pronunciation practice", error));
+      // A completed server-scored attempt qualifies regardless of its score.
+      // An unscorable attempt never reaches this success path. Points are
+      // capped once per learner-local day by the transactional ledger.
+      // Persist verified scoring evidence separately from the points ledger.
+      // A points outage must not erase a successfully calculated score/graph.
+      // Authenticated retries read ONLY records created by this trusted scorer.
+      let pointsAwardStatus: "processed" | "pending" | "unavailable" | "disabled" = "disabled";
+      const pointsAwardReference = newuserPronunciationData?.id || v4();
+      if (process.env.ZABBOT_POINTS_V1_ENFORCE === "true") {
+        try {
+          const { creditScoredParaAttempt } = await import(
+            "../../../shared/leaderboard/paraCreditRecovery.service"
+          );
+          pointsAwardStatus = await creditScoredParaAttempt(userId, pointsAwardReference);
+        } catch (pointsError) {
+          console.error("Pàrà recovery outbox could not be written", pointsError);
+          pointsAwardStatus = "unavailable";
+        }
+      }
       logMemoryUsage("End of comparePronounciation - success");
 
       return responseUtilities.handleServicesResponse(
@@ -570,6 +592,8 @@ const comparePronounciation = errorUtilities.withServiceErrorHandling(
           textSimilarity: textSimilarity,
           finalScore,
           plot: plotResult,
+          pointsAwardStatus,
+          pointsAwardReference,
           ...(scoringDiagnostics ? { scoringDiagnostics } : {}),
           ...(!isInLesson ? { referenceVoice: voice, referencePronunciationId: audioId } : {}),
           ...(pitchFeedback ? { pitchFeedback } : {}),

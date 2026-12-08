@@ -65,6 +65,7 @@ export interface UserAttributes {
   longestStreak?: number;
   lastStreakDate?: Date;
   badges?: number;
+  firstVerifiedActivityAt?: Date | null;
 }
 
 

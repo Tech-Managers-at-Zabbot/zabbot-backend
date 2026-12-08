@@ -54,14 +54,30 @@ jobs:
         run: npx ts-node shared/admin-alerts/alertPolicy.test.ts
       - name: Verify admin alert outbox user validation
         run: npx ts-node shared/admin-alerts/workerUser.test.ts
+      - name: Verified learning streak and achievement milestone regression tests
+        run: npx ts-node shared/achievements/streakProgress.test.ts
       - name: Subscriber achievement leaderboard policy regression tests
         run: npx ts-node shared/leaderboard/subscriberEligibility.test.ts
+      - name: My Points v1 server-side award policy regression tests
+        run: npx ts-node shared/leaderboard/pointsAwardPolicy.test.ts
+      - name: Òwe signed speech attestation regression tests
+        run: npx ts-node shared/leaderboard/oweAttestation.test.ts
+      - name: Daily Word signed playback proof regression tests
+        run: npx ts-node shared/leaderboard/dailyGoalPlaybackProof.test.ts
+      - name: Flashcard study proof and anti-replay regression tests
+        run: npx ts-node shared/leaderboard/flashcardStudyProof.test.ts
+      - name: Prospective quiz award and unscored practice regression tests
+        run: npx ts-node shared/leaderboard/quizScoringRules.test.ts
+      - name: Free introductory quiz access policy regression tests
+        run: npx ts-node shared/subscription-gating/quizAccessPolicy.test.ts
       - name: Run pure entitlement policy unit tests
         run: npx ts-node shared/subscription-gating/entitlementDecision.test.ts
       - name: Run Express endpoint authorization integration tests (mocked database)
         run: npx ts-node --transpile-only shared/subscription-gating/apiEnforcement.integration.test.ts
       - name: Journey-progress service and repository regression tests (mocked DB constraint)
         run: npx ts-node --transpile-only lesson-service/test/user-course-progress.regression.test.ts
+      - name: Daily Word verified-completion achievement regression tests
+        run: npx ts-node lesson-service/src/services/dailyGoalServices/dailyGoalAchievementPolicy.test.ts
       - name: Daily Word local-date and reuse cutoff regression tests
         run: npx ts-node --transpile-only lesson-service/test/daily-word-date.regression.test.ts
       - name: Pàrà evidence-limited transcript scoring regression tests

@@ -1,3 +1,5 @@
+import { logVerifiedLearningActivity } from "../../../../shared/achievements/verifiedActivity";
+import { recordVerifiedPointsAward } from "../../../../shared/leaderboard/pointsLedger.service";
 import express, { Request, Response } from "express";
 import { randomUUID } from "crypto";
 import { QueryTypes } from "sequelize";
@@ -391,6 +393,64 @@ router.post("/conversations/:conversationId/send", ...(enforceChat ? [requirePre
     });
 
     completed = true;
+    // Streak credit and points use the same qualified three-exchange activity,
+    // but streak credit does not require a new points award.
+    // Reward only after three independently persisted, meaningful learner/AI
+    // exchanges in the same conversation on the learner's local calendar day.
+    // Never use the browser's claimed exchange count.
+    if (process.env.ZABBOT_POINTS_V1_ENFORCE === "true") {
+      try {
+        // Qualify paired server-persisted messages across conversations in
+        // the learner-local calendar day. This is an observable heuristic,
+        // not a claim of perfect semantic comprehension.
+        const qualification = await users_service_db.query<{ meaningfulPairs: string }>(
+          `WITH local_messages AS (
+              SELECT m.conversation_id, m.role, m.content, m.created_at,
+                     ROW_NUMBER() OVER (
+                       PARTITION BY m.conversation_id, m.role
+                       ORDER BY m.created_at, m.id
+                     ) AS turn_no
+                FROM public.chat_messages m
+                JOIN public.chat_conversations c ON c.id = m.conversation_id
+                JOIN public.users u ON u.id = c.user_id
+               WHERE c.user_id = :userId
+                 AND (m.created_at AT TIME ZONE COALESCE(u."timeZone", 'UTC'))::date =
+                     (NOW() AT TIME ZONE COALESCE(u."timeZone", 'UTC'))::date
+            ), qualified_pairs AS (
+              SELECT regexp_replace(lower(trim(learner.content)),
+                 '[[:space:][:punct:]]+', ' ', 'g') AS normalized
+                FROM local_messages learner
+                JOIN local_messages assistant
+                  ON assistant.conversation_id = learner.conversation_id
+                 AND assistant.turn_no = learner.turn_no
+                 AND assistant.role = 'assistant'
+               WHERE learner.role = 'user'
+                 AND length(trim(learner.content)) >= 6
+                 AND trim(learner.content) ~ '[[:alpha:]]'
+                 AND (array_length(regexp_split_to_array(
+                       trim(learner.content), '[[:space:]]+'), 1) >= 2
+                      OR length(trim(learner.content)) >= 18)
+                 AND length(trim(assistant.content)) >= 6
+                 AND trim(assistant.content) ~ '[[:alpha:]]'
+            )
+            SELECT COUNT(DISTINCT normalized)::text AS "meaningfulPairs"
+              FROM qualified_pairs`,
+          { replacements: { userId }, type: QueryTypes.SELECT },
+        );
+        if (Number(qualification[0]?.meaningfulPairs) >= 3) {
+          await logVerifiedLearningActivity(userId).catch(error =>
+            console.error("Unable to credit qualified Ọ̀rẹ́ streak", error));
+          await recordVerifiedPointsAward(userId, {
+            activity: "ore",
+            meaningfulLearnerAiExchanges: 3,
+            referenceId: conversationId,
+          });
+        }
+      } catch (error) {
+        // A points service failure must never erase a completed conversation.
+        console.error("Unable to credit verified Ọ̀rẹ́ conversation points", error);
+      }
+    }
     const used = Number(reservation[0].used_count);
     res.setHeader("Cache-Control", "no-store");
     res.json({
