@@ -80,7 +80,6 @@ import {
   PaymentGateway,
   TransactionStatus,
 } from "../../../../shared/entities/payment-service-entities/transactions/transactions";
-import { SubscriptionStatus } from "../../../../shared/entities/payment-service-entities/subscriptions/userSubscriptions";
 import userSubscriptionRepositories from "../../repositories/userSubscirptionRepositories/userSubscription.repositories";
 import subscriptionPlanRepositories from "../../repositories/subscriptionRepositories/subscription.repositories";
 
@@ -120,10 +119,7 @@ const getUserTransactionsService = errorUtilities.withServiceErrorHandling(
     let plan: any = null;
 
     if (allUserTransactions && allUserTransactions.length > 0) {
-      const userLastSubscription = await userSubscriptionRepositories.getOne({
-        userId,
-        status: SubscriptionStatus.ACTIVE,
-      });
+      const userLastSubscription = await userSubscriptionRepositories.getCurrentForBilling(userId);
 
       // Only fetch plan if planId exists
       if (userLastSubscription?.planId) {
