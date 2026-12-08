@@ -244,10 +244,7 @@ const calculateEndDate = (startDate: Date, planType: string): Date => {
 
 const getUserSubscriptionService = errorUtilities.withServiceErrorHandling(
   async (userId: string) => {
-    const existingSubscription = await userSubscriptionRepositories.getOne({
-      userId,
-      status: SubscriptionStatus.ACTIVE,
-    });
+    const existingSubscription = await userSubscriptionRepositories.getCurrentForBilling(userId);
 
     return responseUtilities.handleServicesResponse(
       StatusCodes.OK,
