@@ -4,7 +4,7 @@ import Users from "../../../../shared/entities/user-service-entities/users/users
 import Quizzes from "../../../../shared/entities/lesson-service-entities/quiz/quiz";
 import { recordVerifiedPointsAward } from "../../../../shared/leaderboard/pointsLedger.service";
 import { logVerifiedLearningActivity } from "../../../../shared/achievements/verifiedActivity";
-import { decideQuizScoringMode } from "../../../../shared/leaderboard/quizScoringRules";
+import { decideQuizScoringMode, isQuizQuestionUuid } from "../../../../shared/leaderboard/quizScoringRules";
 
 const normalize = (answer: string) =>
   answer.normalize("NFD").replace(/[\u0300-\u036f]/g, "").trim().toLocaleLowerCase("en");
@@ -42,8 +42,7 @@ export async function submitVerifiedQuizAnswer(
 ): Promise<QuizGradeResult> {
   if (process.env.ZABBOT_POINTS_V1_ENFORCE !== "true")
     throw new Error("Server-controlled quiz scoring disabled");
-  if (typeof questionId !== "string" ||
-      !/^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/i.test(questionId) ||
+  if (!isQuizQuestionUuid(questionId) ||
       typeof userAnswer !== "string" || !userAnswer.trim() || userAnswer.length > 255)
     throw new Error("Invalid quiz answer");
 
@@ -177,7 +176,7 @@ export async function submitVerifiedQuizAnswer(
 export async function getVerifiedQuizAttemptStatus(userId: string, questionId: string) {
   if (process.env.ZABBOT_POINTS_V1_ENFORCE !== "true")
     throw new Error("Server-controlled quiz scoring disabled");
-  if (!/^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/i.test(questionId))
+  if (!isQuizQuestionUuid(questionId))
     throw new Error("Invalid quiz question");
   const quiz = await Quizzes.findByPk(questionId);
   if (!quiz) throw new Error("Quiz question not found");
