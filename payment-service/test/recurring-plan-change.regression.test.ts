@@ -14,9 +14,10 @@ function fixture(source = "monthly", trial = false) {
   const sub = { id:"sub_test", status:trial ? "trialing" : "active", schedule:null,
     collection_method:"charge_automatically", default_payment_method:"pm_test",
     trial_end:trial ? end : null, items:{data:[{price:{id:currentPrice},quantity:1,current_period_end:end}]} };
-  const original = {id:"sub_sched_test",status:"active",subscription:sub.id,metadata:{},
+  const original = {id:"sub_sched_test",status:"active",subscription:sub.id,metadata:{},end_behavior:"release",
     current_phase:{start_date:now-86400,end_date:end},
-    phases:[{start_date:now-86400,end_date:end,items:[{price:currentPrice,quantity:1}]}]};
+    phases:[{start_date:now-86400,end_date:end,trial_end:trial?end:null,items:[{price:currentPrice,quantity:1}]}]};
+  if(trial) original.phases.push({start_date:end,end_date:end+(source==="monthly"?2678400:31536000),trial_end:null,items:[{price:currentPrice,quantity:1}]});
   let actual = original;
   const calls = [];
   const behavior = { failUpdate:false, timeoutAfterUpdate:false, failCreate:false, foreign:false };
@@ -32,7 +33,7 @@ function fixture(source = "monthly", trial = false) {
     }
   };
   const input = {subscriptionId:sub.id,currentPlan:source,targetPlan:target,targetAmount:amount,currency:"USD",accessEnd:new Date(end*1000),now};
-  return {gateway,input,sub,calls,behavior,targetPrice,currentPrice};
+  return {gateway,input,sub,calls,behavior,targetPrice,currentPrice,original};
 }
 test("both directions preserve current paid period and schedule only the target price at renewal",async()=>{
   for(const source of ["monthly","annual"]){
@@ -291,4 +292,31 @@ test("read-only options match recurring offers, trials and existing scheduled ch
   const f=fixture();await scheduleRecurringChange(f.gateway,f.input);
   f.behavior.foreign=true;
   assert.deepEqual(await readRecurringChangeOptions(f.gateway,f.input),{eligible:false,scheduled:null,offer:null});
+});
+
+test("Stripe two-phase trial baseline is replaced in both directions and released on unchanged failed update",async()=>{
+  for(const source of ["monthly","annual"]){
+    const f=fixture(source,true);
+    assert.equal(f.original.phases.length,2);
+    await scheduleRecurringChange(f.gateway,f.input);
+    const phases=f.calls[1][1].phases;
+    assert.equal(phases[0].trial_end,end);
+    assert.equal(phases[1].start_date,end);
+    assert.equal(phases[1].items[0].price,f.targetPrice);
+    const g=fixture(source,true);g.behavior.failUpdate=true;
+    await assert.rejects(scheduleRecurringChange(g.gateway,g.input),/update failed/);
+    assert.equal(g.sub.schedule,null);
+    assert.equal(g.calls.at(-1)[0],"release");
+  }
+});
+test("unexpected future phase or changed baseline is never overwritten or released",async()=>{
+  const f=fixture("monthly",true);
+  f.original.phases[1].items[0].price="price_other";
+  await assert.rejects(scheduleRecurringChange(f.gateway,f.input),/reconciliation/);
+  assert.deepEqual(f.calls.map(c=>c[0]),["create"]);
+  const g=fixture("monthly",true);g.behavior.failUpdate=true;
+  const retrieve=g.gateway.subscriptionSchedules.retrieve;
+  g.gateway.subscriptionSchedules.retrieve=async()=>{const s=structuredClone(await retrieve());s.phases[1].end_date+=60;return s;};
+  await assert.rejects(scheduleRecurringChange(g.gateway,g.input),/reconciliation/);
+  assert.equal(g.calls.some(c=>c[0]==="release"),false);
 });
