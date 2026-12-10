@@ -1,7 +1,7 @@
 // @ts-nocheck
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { scheduleRecurringChange, scheduledInvoicePlan, PlanChangeConflict, cancelWithRecurringSchedule } from "../src/services/stripeServices/recurringPlanChange";
+import { scheduleRecurringChange, scheduledInvoicePlan, PlanChangeConflict, cancelWithRecurringSchedule, withRecurringBillingLock } from "../src/services/stripeServices/recurringPlanChange";
 
 process.env.MONTHLY_SUBSCRIPTION_PRICE_ID = "price_month";
 process.env.ANNUAL_SUBSCRIPTION_PRICE_ID = "price_year";
@@ -246,4 +246,24 @@ test("scheduled cancellation recovers a confirmed timeout, rejects failed update
   };
   assert.equal(await cancelWithRecurringSchedule(g.gateway,g.sub.id,g.input.accessEnd,true),true);
   assert.equal(cancelled,1);
+});
+
+test("billing mutations share a transaction-scoped lock, reject contention, and release after success or failure",async()=>{
+  const held=new Set();
+  const db={
+    transaction:async work=>{const tx={keys:[]};try{return await work(tx);}finally{for(const key of tx.keys)held.delete(key);}},
+    query:async(sql,opts)=>{assert.match(sql,/pg_try_advisory_xact_lock/);const key=opts.replacements.key;
+      if(held.has(key))return [{locked:false}];held.add(key);opts.transaction.keys.push(key);return [{locked:true}];}
+  };
+  let release, entered;
+  const gate=new Promise(r=>release=r), started=new Promise(r=>entered=r);
+  const first=withRecurringBillingLock(db,"ABC",async tx=>{assert.equal(tx.keys.length,1);entered();await gate;return "scheduled";});
+  await started;
+  let ran=false;
+  await assert.rejects(withRecurringBillingLock(db,"abc",async()=>{ran=true;}),PlanChangeConflict);
+  assert.equal(ran,false);
+  assert.equal(await withRecurringBillingLock(db,"other",async()=>42),42);
+  release();assert.equal(await first,"scheduled");
+  await assert.rejects(withRecurringBillingLock(db,"abc",async()=>{throw Error("gateway failed");}),/gateway failed/);
+  assert.equal(await withRecurringBillingLock(db,"ABC",async()=>"cancelled"),"cancelled");
 });
