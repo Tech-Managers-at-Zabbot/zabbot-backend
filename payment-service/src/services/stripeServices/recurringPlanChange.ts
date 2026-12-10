@@ -1,4 +1,5 @@
 import type Stripe from "stripe";
+import { randomUUID } from "node:crypto";
 
 export type RecurringPlan = "monthly" | "annual";
 export const isRecurringPlan = (value: unknown): value is RecurringPlan =>
@@ -56,7 +57,14 @@ export async function scheduleRecurringChange(gateway: Stripe, input: ScheduleIn
     throw new PlanChangeConflict("The new plan price could not be verified.");
   }
 
-  const schedule = await gateway.subscriptionSchedules.create({ from_subscription: subscription.id });
+  // Stripe permits only one attached schedule per subscription. Use a unique
+  // idempotency key per operation (not per billing period: a released schedule
+  // must not be reused). SDK retries reuse that key.
+  const operation = randomUUID();
+  const schedule = await gateway.subscriptionSchedules.create(
+    { from_subscription: subscription.id },
+    { idempotencyKey: "zabbot-plan-create-" + operation, maxNetworkRetries: 2 },
+  );
   const metadata = {
     zabbotRecurringChange: "v1",
     zabbotTargetPlan: input.targetPlan,
@@ -64,6 +72,8 @@ export async function scheduleRecurringChange(gateway: Stripe, input: ScheduleIn
     zabbotScheduleId: schedule.id,
   };
   const confirmed = (value: Stripe.SubscriptionSchedule) =>
+    value.status === "active" && idOf(value.subscription) === subscription.id &&
+    value.metadata?.zabbotScheduleId === schedule.id &&
     value.metadata?.zabbotRecurringChange === "v1" &&
     value.metadata?.zabbotTargetPlan === input.targetPlan &&
     value.metadata?.zabbotEffectiveAt === String(end) &&
@@ -101,17 +111,18 @@ export async function scheduleRecurringChange(gateway: Stripe, input: ScheduleIn
       proration_behavior: "none",
       metadata,
       phases: [current, next],
-    });
+    }, { idempotencyKey: "zabbot-plan-update-" + operation, maxNetworkRetries: 2 });
     if (!confirmed(updated)) throw new Error("Stripe did not confirm the requested schedule.");
   } catch (error) {
     // An API timeout can occur after Stripe applied the update. Read back
     // before attempting cleanup; never cancel the underlying subscription.
     const actual = await gateway.subscriptionSchedules.retrieve(schedule.id);
     if (!confirmed(actual)) {
-      if (actual.status === "active" && actual.phases.length === 1 &&
+      if (actual.status === "active" && idOf(actual.subscription) === subscription.id &&
+          !actual.metadata?.zabbotRecurringChange && actual.phases.length === 1 &&
           actual.current_phase?.end_date === end &&
           idOf(actual.phases[0].items[0]?.price) === currentPrice) {
-        await gateway.subscriptionSchedules.release(schedule.id);
+        await gateway.subscriptionSchedules.release(schedule.id, {}, { idempotencyKey: "zabbot-plan-release-" + operation, maxNetworkRetries: 2 });
       } else {
         throw new Error("Plan change outcome needs billing reconciliation; do not retry checkout.");
       }
@@ -125,6 +136,11 @@ export async function scheduleRecurringChange(gateway: Stripe, input: ScheduleIn
 
 // Use the immutable subscription metadata snapshot and billed line, not the
 // subscription's current price (which can differ when a webhook is replayed).
+export function invoiceRecurringPrice(invoice: any): string | undefined {
+  const line = invoice.lines?.data?.[0];
+  return idOf(line?.pricing?.price_details?.price ?? line?.price);
+}
+
 export function scheduledInvoicePlan(invoice: any): { plan: RecurringPlan; start: number; end: number; scheduleId: string } | null {
   const metadata = invoice.parent?.subscription_details?.metadata ?? invoice.subscription_details?.metadata;
   if (metadata?.zabbotRecurringChange !== "v1") return null;
@@ -133,7 +149,7 @@ export function scheduledInvoicePlan(invoice: any): { plan: RecurringPlan; start
   const scheduleId = metadata.zabbotScheduleId;
   const lines = invoice.lines?.data ?? [];
   const line = lines[0];
-  const price = idOf(line?.pricing?.price_details?.price ?? line?.price);
+  const price = invoiceRecurringPrice(invoice);
   const start = Number(line?.period?.start), end = Number(line?.period?.end);
   if (!isRecurringPlan(plan) || !recurringPriceId(plan) || price !== recurringPriceId(plan) ||
       typeof scheduleId !== "string" || !scheduleId.startsWith("sub_sched_") ||
