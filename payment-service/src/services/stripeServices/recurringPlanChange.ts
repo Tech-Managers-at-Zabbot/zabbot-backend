@@ -1,0 +1,141 @@
+import type Stripe from "stripe";
+
+export type RecurringPlan = "monthly" | "annual";
+export const isRecurringPlan = (value: unknown): value is RecurringPlan =>
+  value === "monthly" || value === "annual";
+export const recurringPriceId = (plan: RecurringPlan) =>
+  plan === "monthly" ? process.env.MONTHLY_SUBSCRIPTION_PRICE_ID : process.env.ANNUAL_SUBSCRIPTION_PRICE_ID;
+const idOf = (value: any): string | undefined => typeof value === "string" ? value : value?.id;
+export class PlanChangeConflict extends Error {}
+
+interface ScheduleInput {
+  subscriptionId: string;
+  currentPlan: RecurringPlan;
+  targetPlan: RecurringPlan;
+  targetAmount: number;
+  currency: string;
+  accessEnd: Date;
+  now?: number;
+}
+
+// Stripe is the scheduling authority. Do not create another subscription,
+// cancel the current subscription, or mutate local entitlement on scheduling.
+export async function scheduleRecurringChange(gateway: Stripe, input: ScheduleInput) {
+  const now = input.now ?? Math.floor(Date.now() / 1000);
+  const currentPrice = recurringPriceId(input.currentPlan);
+  const targetPrice = recurringPriceId(input.targetPlan);
+  const end = Math.floor(new Date(input.accessEnd).getTime() / 1000);
+  if (!currentPrice || !targetPrice || currentPrice === targetPrice ||
+      input.currentPlan === input.targetPlan || !Number.isFinite(end) || end <= now + 60) {
+    throw new PlanChangeConflict("Plan change is unavailable for this billing period.");
+  }
+  const subscription = await gateway.subscriptions.retrieve(input.subscriptionId);
+  const item = subscription.items.data[0];
+  if (!["active", "trialing"].includes(subscription.status) ||
+      subscription.schedule || subscription.cancel_at_period_end || subscription.cancel_at ||
+      subscription.collection_method !== "charge_automatically" || subscription.pending_update ||
+      subscription.pause_collection || subscription.items.data.length !== 1 ||
+      item?.price.id !== currentPrice || item.quantity !== 1 ||
+      item.current_period_end !== end) {
+    throw new PlanChangeConflict("Current Stripe subscription is not eligible for a scheduled plan change.");
+  }
+  // The existing checkout sells a single standard price. Do not silently
+  // rewrite customized subscriptions with discounts, tax rates or add-ons.
+  if (subscription.discounts?.length || subscription.default_tax_rates?.length ||
+      item.discounts?.length || item.tax_rates?.length || subscription.automatic_tax?.enabled ||
+      subscription.application_fee_percent || subscription.transfer_data) {
+    throw new PlanChangeConflict("Customized subscriptions require billing support for a plan change.");
+  }
+  const price = await gateway.prices.retrieve(targetPrice);
+  const interval = input.targetPlan === "monthly" ? "month" : "year";
+  if (!price.active || price.type !== "recurring" || price.recurring?.interval !== interval ||
+      price.recurring.interval_count !== 1 || price.currency.toUpperCase() !== input.currency.toUpperCase() ||
+      price.unit_amount !== Math.round(input.targetAmount * 100)) {
+    throw new PlanChangeConflict("The new plan price could not be verified.");
+  }
+
+  const schedule = await gateway.subscriptionSchedules.create({ from_subscription: subscription.id });
+  const metadata = {
+    zabbotRecurringChange: "v1",
+    zabbotTargetPlan: input.targetPlan,
+    zabbotEffectiveAt: String(end),
+    zabbotScheduleId: schedule.id,
+  };
+  const confirmed = (value: Stripe.SubscriptionSchedule) =>
+    value.metadata?.zabbotRecurringChange === "v1" &&
+    value.metadata?.zabbotTargetPlan === input.targetPlan &&
+    value.metadata?.zabbotEffectiveAt === String(end) &&
+    value.phases.some(p => p.start_date === end && p.items.length === 1 && idOf(p.items[0].price) === targetPrice);
+  try {
+    const phase = schedule.phases[0];
+    if (schedule.status !== "active" || schedule.phases.length !== 1 ||
+        !schedule.current_phase || phase.start_date !== schedule.current_phase.start_date ||
+        phase.end_date !== end || phase.items.length !== 1 ||
+        idOf(phase.items[0].price) !== currentPrice) {
+      throw new PlanChangeConflict("Stripe billing dates changed; retry after refreshing the subscription.");
+    }
+    const current: Stripe.SubscriptionScheduleUpdateParams.Phase = {
+      start_date: phase.start_date,
+      end_date: end,
+      items: [{ price: currentPrice, quantity: 1 }],
+      proration_behavior: "none",
+      ...(phase.trial_end && phase.trial_end > now ? { trial_end: phase.trial_end } : {}),
+      ...(phase.default_payment_method ? { default_payment_method: idOf(phase.default_payment_method) } : {}),
+      ...(phase.metadata ? { metadata: phase.metadata } : {}),
+    };
+    const next: Stripe.SubscriptionScheduleUpdateParams.Phase = {
+      start_date: end,
+      duration: { interval, interval_count: 1 },
+      items: [{ price: targetPrice, quantity: 1 }],
+      billing_cycle_anchor: "phase_start",
+      proration_behavior: "none",
+      metadata,
+    };
+    const updated = await gateway.subscriptionSchedules.update(schedule.id, {
+      end_behavior: "release",
+      proration_behavior: "none",
+      metadata,
+      phases: [current, next],
+    });
+    if (!confirmed(updated)) throw new Error("Stripe did not confirm the requested schedule.");
+  } catch (error) {
+    // An API timeout can occur after Stripe applied the update. Read back
+    // before attempting cleanup; never cancel the underlying subscription.
+    const actual = await gateway.subscriptionSchedules.retrieve(schedule.id);
+    if (!confirmed(actual)) {
+      if (actual.status === "active" && actual.phases.length === 1 &&
+          actual.current_phase?.end_date === end &&
+          idOf(actual.phases[0].items[0]?.price) === currentPrice) {
+        await gateway.subscriptionSchedules.release(schedule.id);
+      } else {
+        throw new Error("Plan change outcome needs billing reconciliation; do not retry checkout.");
+      }
+      throw error;
+    }
+  }
+  return { scheduleId: schedule.id, currentPlan: input.currentPlan, targetPlan: input.targetPlan,
+    effectiveAt: new Date(end * 1000).toISOString(), firstPaymentAt: new Date(end * 1000).toISOString(),
+    amountDueToday: 0, nextPaymentAmount: input.targetAmount, currency: input.currency };
+}
+
+// Use the immutable subscription metadata snapshot and billed line, not the
+// subscription's current price (which can differ when a webhook is replayed).
+export function scheduledInvoicePlan(invoice: any): { plan: RecurringPlan; start: number; end: number; scheduleId: string } | null {
+  const metadata = invoice.parent?.subscription_details?.metadata ?? invoice.subscription_details?.metadata;
+  if (metadata?.zabbotRecurringChange !== "v1") return null;
+  const plan = metadata.zabbotTargetPlan;
+  const effective = Number(metadata.zabbotEffectiveAt);
+  const scheduleId = metadata.zabbotScheduleId;
+  const lines = invoice.lines?.data ?? [];
+  const line = lines[0];
+  const price = idOf(line?.pricing?.price_details?.price ?? line?.price);
+  const start = Number(line?.period?.start), end = Number(line?.period?.end);
+  if (!isRecurringPlan(plan) || !recurringPriceId(plan) || price !== recurringPriceId(plan) ||
+      typeof scheduleId !== "string" || !scheduleId.startsWith("sub_sched_") ||
+      !Number.isSafeInteger(effective) || !Number.isSafeInteger(start) || !Number.isSafeInteger(end) ||
+      start < effective || end <= start || lines.length !== 1 || invoice.lines?.has_more ||
+      line?.proration || line?.parent?.subscription_item_details?.proration) {
+    throw new Error("Scheduled plan invoice does not match its verified billing phase.");
+  }
+  return { plan, start, end, scheduleId };
+}
