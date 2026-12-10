@@ -51,7 +51,7 @@ async function verifyRecurringChange(gateway: Stripe, input: ScheduleInput) {
     throw new PlanChangeConflict("Customized subscriptions require billing support for a plan change.");
   }
   const price = await gateway.prices.retrieve(targetPrice);
-  const interval = input.targetPlan === "monthly" ? "month" : "year";
+  const interval: "month" | "year" = input.targetPlan === "monthly" ? "month" : "year";
   if (!price.active || price.type !== "recurring" || price.recurring?.interval !== interval ||
       price.recurring.interval_count !== 1 || price.currency.toUpperCase() !== input.currency.toUpperCase() ||
       price.unit_amount !== Math.round(input.targetAmount * 100)) {
