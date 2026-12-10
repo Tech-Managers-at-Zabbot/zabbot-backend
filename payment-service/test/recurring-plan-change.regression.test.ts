@@ -13,7 +13,9 @@ function fixture(source = "monthly", trial = false) {
   const amount = target === "monthly" ? 12.5 : 112.5;
   const sub = { id:"sub_test", status:trial ? "trialing" : "active", schedule:null,
     collection_method:"charge_automatically", default_payment_method:"pm_test",
-    trial_end:trial ? end : null, items:{data:[{price:{id:currentPrice},quantity:1,current_period_end:end}]} };
+    trial_end:trial ? end : null, items:{data:[{price:{id:currentPrice,product:"prod_"+source,type:"recurring",active:true,
+      billing_scheme:"per_unit",currency:"usd",unit_amount:source==="monthly"?1250:11250,
+      recurring:{interval:source==="monthly"?"month":"year",interval_count:1,usage_type:"licensed"}},quantity:1,current_period_end:end}]} };
   const original = {id:"sub_sched_test",status:"active",subscription:sub.id,metadata:{},end_behavior:"release",
     current_phase:{start_date:now-86400,end_date:end},
     phases:[{start_date:now-86400,end_date:end,trial_end:trial?end:null,items:[{price:currentPrice,quantity:1}]}]};
@@ -23,7 +25,7 @@ function fixture(source = "monthly", trial = false) {
   const behavior = { failUpdate:false, timeoutAfterUpdate:false, failCreate:false, foreign:false };
   const gateway = {
     subscriptions:{retrieve:async()=>({...sub})},
-    prices:{retrieve:async(id)=>({id,active:true,type:"recurring",currency:"usd",unit_amount:amount*100,
+    prices:{retrieve:async(id)=>id===currentPrice?{...sub.items.data[0].price,id:currentPrice,product:"prod_"+source,active:true}:({id,active:true,type:"recurring",currency:"usd",unit_amount:amount*100,
       recurring:{interval:target==="monthly"?"month":"year",interval_count:1}})},
     subscriptionSchedules:{
       create:async(params,opts)=>{calls.push(["create",params,opts]); if(behavior.failCreate||sub.schedule)throw Error("create failed");sub.schedule=original.id;return original;},
@@ -315,7 +317,7 @@ test("read-only options match recurring offers, trials and existing scheduled ch
   }
   const f=fixture();await scheduleRecurringChange(f.gateway,f.input);
   f.behavior.foreign=true;
-  assert.deepEqual(await readRecurringChangeOptions(f.gateway,f.input),{eligible:false,scheduled:null,offer:null});
+  assert.deepEqual(await readRecurringChangeOptions(f.gateway,f.input),{eligible:false,scheduled:null,offer:null,currentRecurringPrice:{plan:"monthly",amount:12.5,currency:"USD"}});
 });
 
 test("Stripe two-phase trial baseline is replaced in both directions and released on unchanged failed update",async()=>{
@@ -343,4 +345,69 @@ test("unexpected future phase or changed baseline is never overwritten or releas
   g.gateway.subscriptionSchedules.retrieve=async()=>{const s=structuredClone(await retrieve());s.phases[1].end_date+=60;return s;};
   await assert.rejects(scheduleRecurringChange(g.gateway,g.input),/reconciliation/);
   assert.equal(g.calls.some(c=>c[0]==="release"),false);
+});
+
+function grandfathered(source="monthly", trial=false) {
+  const f=fixture(source,trial);
+  const legacy="price_legacy_"+source;
+  Object.assign(f.sub.items.data[0].price,{id:legacy,active:false,unit_amount:source==="monthly"?999:6999});
+  for(const phase of f.original.phases) phase.items[0].price=legacy;
+  return {...f,legacy};
+}
+test("R4-001 verified legacy prices in both directions preserve exact old price until renewal, including trials",async()=>{
+  for(const source of ["monthly","annual"]) for(const trial of [false,true]){
+    const f=grandfathered(source,trial);
+    const options=await readRecurringChangeOptions(f.gateway,f.input);
+    assert.equal(options.eligible,true);
+    assert.equal(options.offer.nextPaymentAmount,f.input.targetAmount);
+    assert.equal(options.currentRecurringPrice.amount,source==="monthly"?9.99:69.99);
+    assert.equal(f.calls.length,0);
+    await scheduleRecurringChange(f.gateway,f.input);
+    const [current,next]=f.calls[1][1].phases;
+    assert.equal(current.items[0].price,f.legacy);
+    assert.equal(current.end_date,end);
+    assert.equal(current.trial_end,trial?end:undefined);
+    assert.equal(next.items[0].price,f.targetPrice);
+    assert.equal(next.start_date,end);
+    assert.equal(next.proration_behavior,"none");
+    assert.equal(next.trial_end,undefined);
+    const scheduled=await readRecurringChangeOptions(f.gateway,f.input);
+    assert.equal(scheduled.currentRecurringPrice.amount,source==="monthly"?9.99:69.99);
+    assert.equal(scheduled.eligible,false);
+    assert.equal(scheduled.scheduled.targetPlan,f.input.targetPlan);
+    await cancelWithRecurringSchedule(f.gateway,f.sub.id,f.input.accessEnd,false);
+    assert.equal(f.calls.at(-1)[1].phases[0].items[0].price,f.legacy);
+  }
+});
+test("R4-001 unrelated products, nonstandard legacy prices and existing restrictions fail closed",async()=>{
+  for(const mutate of [
+    f=>f.sub.items.data[0].price.product="prod_unrelated",
+    f=>f.sub.items.data[0].price.recurring.interval="year",
+    f=>f.sub.items.data[0].price.recurring.interval_count=2,
+    f=>f.sub.items.data[0].price.recurring.usage_type="metered",
+    f=>f.sub.items.data[0].price.currency="eur",
+    f=>f.sub.items.data[0].price.billing_scheme="tiered",
+    f=>f.sub.items.data[0].price.unit_amount=null,
+    f=>f.sub.items.data[0].quantity=2,
+    f=>f.sub.cancel_at_period_end=true,
+    f=>f.sub.items.data[0].current_period_end=end+1,
+    f=>f.sub.discounts=["di_test"],
+    f=>f.input.targetAmount=1
+  ]){
+    const f=grandfathered();mutate(f);
+    assert.equal((await readRecurringChangeOptions(f.gateway,f.input)).eligible,false);
+    await assert.rejects(scheduleRecurringChange(f.gateway,f.input),PlanChangeConflict);
+    assert.equal(f.calls.length,0);
+  }
+});
+test("R4-002 actual recurring price remains available for read-only cancelling subscriptions; mismatched billing data is not displayed",async()=>{
+  const f=grandfathered();
+  f.sub.cancel_at_period_end=true;
+  const options=await readRecurringChangeOptions(f.gateway,f.input,false);
+  assert.deepEqual(options,{eligible:false,scheduled:null,offer:null,currentRecurringPrice:{plan:"monthly",amount:9.99,currency:"USD"}});
+  assert.equal(f.calls.length,0);
+  f.sub.items.data[0].price.recurring.interval="year";
+  assert.equal((await readRecurringChangeOptions(f.gateway,f.input,false)).currentRecurringPrice,null);
+  const g=fixture("annual");
+  assert.deepEqual((await readRecurringChangeOptions(g.gateway,g.input)).currentRecurringPrice,{plan:"annual",amount:112.5,currency:"USD"});
 });
