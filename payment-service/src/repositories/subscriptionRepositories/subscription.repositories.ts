@@ -73,13 +73,14 @@ const subscriptionPlanRepositories = {
     }
   },
 
-  getOne: async (filter: Record<string, any>, projection: any = null, order?:any) => {
+  getOne: async (filter: Record<string, any>, projection: any = null, order?:any, transaction?: Transaction) => {
     try {
       const subPlan = await SubscriptionPlan.findOne({
         where: filter,
         attributes: projection,
         order,
         raw: true,
+        ...(transaction ? { transaction } : {}),
       });
       return subPlan;
     } catch (error: any) {

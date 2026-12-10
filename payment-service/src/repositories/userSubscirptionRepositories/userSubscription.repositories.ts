@@ -31,7 +31,7 @@ const userSubscriptionRepositories = {
 
   updateOne: async (filter: any, update: any, transaction?: Transaction) => {
     try {
-      const userSub: any = await UserSubscription.findOne({ where: filter });
+      const userSub: any = await UserSubscription.findOne({ where: filter, ...(transaction ? { transaction } : {}) });
       await userSub.update(update, { transaction });
       return userSub;
     } catch (error: any) {
@@ -73,13 +73,14 @@ const userSubscriptionRepositories = {
     }
   },
 
-  getOne: async (filter: Record<string, any>, projection: any = null, order?:any) => {
+  getOne: async (filter: Record<string, any>, projection: any = null, order?:any, transaction?: Transaction) => {
     try {
       const userSub = await UserSubscription.findOne({
         where: filter,
         attributes: projection,
         order,
         raw: true,
+        ...(transaction ? { transaction } : {}),
       });
       return userSub;
     } catch (error: any) {
