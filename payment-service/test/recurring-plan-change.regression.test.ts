@@ -117,7 +117,9 @@ test("scheduled invoice reconciliation preserves old access on failure, switches
     endDate: new Date(end*1000), trialEndsAt: null,
     update: async function(data, opts) { assert.equal(opts.transaction, dbTx); Object.assign(this, data); },
   };
+  const initialSubscription = {...current};
   const records = new Map();
+  const createdIds = new Set();
   let commits = 0, rollbacks = 0, failSubscriptionUpdate = false;
   const db = { transaction: async fn => {
     const before = {...current};
@@ -146,7 +148,11 @@ test("scheduled invoice reconciliation preserves old access on failure, switches
         create:async (data,opts)=>{
           assert.equal(opts.transaction,dbTx);
           assert.ok(!records.has(data.gatewayTransactionId));
-          const row={...data,update:async function(next,opts){assert.equal(opts.transaction,dbTx);Object.assign(this,next);}};
+          // PostgreSQL requires a real UUID, not the ORM default marker.
+          assert.match(data.id, /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i);
+          assert.ok(!createdIds.has(data.id));
+          createdIds.add(data.id);
+          const row={...data,update:async function(next,opts){assert.equal(opts.transaction,dbTx);assert.ok(!Object.hasOwn(next,"id"));Object.assign(this,next);}};
           records.set(data.gatewayTransactionId,row);return row;
         }
       }), PaymentGateway:{STRIPE:"stripe"},TransactionStatus:{SUCCESS:"success",FAILED:"failed",REFUNDED:"refunded",CANCELLED:"cancelled"},TransactionType:{RENEWAL:"renewal"}
@@ -168,6 +174,7 @@ test("scheduled invoice reconciliation preserves old access on failure, switches
   assert.equal(current.planId,"month");
   assert.equal(current.endDate.getTime(),end*1000);
   assert.equal(records.get(paid.id).status,"failed");
+  const failedTransactionId = records.get(paid.id).id;
   assert.equal(access(end+2).hasAccess,false);
   const update = current.update;
   current.update=async function(data,opts){if(failSubscriptionUpdate)throw Error("database update failed");return update.call(this,data,opts);};
@@ -183,6 +190,7 @@ test("scheduled invoice reconciliation preserves old access on failure, switches
   assert.equal(current.userId,"learner");
   assert.equal(records.get(paid.id).status,"success");
   assert.equal(records.get(paid.id).planId,"year");
+  assert.equal(records.get(paid.id).id,failedTransactionId);
   assert.equal(access(end+2).planType,"annual");
   await reconcile(paid,true);
   await reconcile(failed,false);
@@ -200,6 +208,22 @@ test("scheduled invoice reconciliation preserves old access on failure, switches
   assert.equal(current.status,"cancelled");
   assert.equal(records.size,1);
   assert.ok(commits>=5);
+
+  // A first-delivery successful invoice must also supply a valid new UUID.
+  Object.assign(current,initialSubscription);
+  records.clear();
+  const directPaid = {...paid,id:"in_direct_paid"};
+  await reconcile(directPaid,true);
+  const directId = records.get(directPaid.id).id;
+  assert.notEqual(directId,failedTransactionId);
+  assert.equal(records.get(directPaid.id).status,"success");
+  assert.equal(current.planId,"year");
+  await reconcile(directPaid,true);
+  await reconcile({...directPaid,status:"open",amount_paid:0,amount_remaining:11250},false);
+  assert.equal(records.size,1);
+  assert.equal(records.get(directPaid.id).id,directId);
+  assert.equal(records.get(directPaid.id).status,"success");
+  assert.equal(createdIds.size,2);
 });
 
 test("scheduled cancellation preserves paid-through date, removes future phase and does not prorate", async () => {
