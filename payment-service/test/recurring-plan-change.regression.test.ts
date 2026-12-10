@@ -100,3 +100,103 @@ test("invoice plan derives from signed invoice phase snapshot and billed price; 
     const i=invoice();mutate(i);assert.throws(()=>scheduledInvoicePlan(i));
   }
 });
+
+import Module from "node:module";
+import { decideSubscriptionEntitlement } from "../../shared/subscription-gating/entitlementDecision";
+
+test("scheduled invoice reconciliation preserves old access on failure, switches only on paid retry, and ignores duplicate or stale events", async () => {
+  const dbTx = { LOCK: { UPDATE: "UPDATE" } };
+  const plans = {
+    month: { id: "month", planType: "monthly", currency: "USD" },
+    year: { id: "year", planType: "annual", currency: "USD" },
+  };
+  const current = {
+    id: "local_sub", userId: "learner", gatewaySubscriptionId: "sub_test",
+    planId: "month", status: "active", startDate: new Date((now-86400)*1000),
+    endDate: new Date(end*1000), trialEndsAt: null,
+    update: async function(data, opts) { assert.equal(opts.transaction, dbTx); Object.assign(this, data); },
+  };
+  const records = new Map();
+  let commits = 0, rollbacks = 0, failSubscriptionUpdate = false;
+  const db = { transaction: async fn => {
+    const before = {...current};
+    const saved = [...records].map(([k,v])=>[k,{...v}]);
+    try { await fn(dbTx); commits++; }
+    catch (e) { Object.assign(current,before); records.clear(); for(const [k,v] of saved) records.set(k,v); rollbacks++; throw e; }
+  }};
+  const originalLoad = Module._load;
+  const def = value => ({__esModule:true,default:value});
+  Module._load = function(request, parent, isMain) {
+    if (request.endsWith("/config/databases")) return {users_service_db:db};
+    if (request.endsWith("/subscriptions/userSubscriptions")) return {
+      ...def({findOne:async opts=>{
+        assert.equal(opts.transaction,dbTx); assert.equal(opts.lock,"UPDATE");
+        assert.equal(opts.where.gatewaySubscriptionId,"sub_test");
+        return current;
+      }}), SubscriptionStatus:{ACTIVE:"active",FAILED:"failed",CANCELLING:"cancelling"}
+    };
+    if (request.endsWith("/subscriptions/subscriptions")) return def({
+      findByPk:async id=>plans[id],
+      findOne:async opts=>Object.values(plans).find(p=>p.planType===opts.where.planType)
+    });
+    if (request.endsWith("/transactions/transactions")) return {
+      ...def({
+        findOne:async opts=>records.get(opts.where.gatewayTransactionId)??null,
+        create:async (data,opts)=>{
+          assert.equal(opts.transaction,dbTx);
+          assert.ok(!records.has(data.gatewayTransactionId));
+          const row={...data,update:async function(next,opts){assert.equal(opts.transaction,dbTx);Object.assign(this,next);}};
+          records.set(data.gatewayTransactionId,row);return row;
+        }
+      }), PaymentGateway:{STRIPE:"stripe"},TransactionStatus:{SUCCESS:"success",FAILED:"failed",REFUNDED:"refunded",CANCELLED:"cancelled"},TransactionType:{RENEWAL:"renewal"}
+    };
+    return originalLoad.apply(this,arguments);
+  };
+  let reconcile;
+  try { reconcile=require("../src/services/stripeServices/recurringPlanChangeInvoice").reconcileRecurringChangeInvoice; }
+  finally { Module._load=originalLoad; }
+  const paid = {...invoice(),id:"in_transition",customer:"cus_test",currency:"usd",amount_paid:11250,amount_due:11250,
+    amount_remaining:0,status:"paid",status_transitions:{paid_at:end+1}};
+  const failed = {...paid,status:"open",amount_paid:0,amount_remaining:11250};
+  const oldEvidence = {planId:"month",status:"success",subscriptionId:"sub_test",paidAt:new Date((now-86400)*1000),billingPeriodEnd:new Date(end*1000)};
+  const access = (at) => decideSubscriptionEntitlement([current],{month:"monthly",year:"annual"},[
+    oldEvidence,...[...records.values()].map(r=>({planId:r.planId,status:r.status,subscriptionId:r.gatewaySubscriptionId,paidAt:r.paidAt,billingPeriodEnd:r.metadata.stripePeriodEnd}))
+  ],new Date(at*1000));
+  assert.equal(access(now).hasAccess,true);
+  assert.equal(await reconcile(failed,false),true);
+  assert.equal(current.planId,"month");
+  assert.equal(current.endDate.getTime(),end*1000);
+  assert.equal(records.get(paid.id).status,"failed");
+  assert.equal(access(end+2).hasAccess,false);
+  const update = current.update;
+  current.update=async function(data,opts){if(failSubscriptionUpdate)throw Error("database update failed");return update.call(this,data,opts);};
+  failSubscriptionUpdate=true;
+  await assert.rejects(reconcile(paid,true),/database update failed/);
+  assert.equal(rollbacks,1);
+  assert.equal(records.get(paid.id).status,"failed");
+  assert.equal(current.planId,"month");
+  failSubscriptionUpdate=false;
+  await reconcile(paid,true);
+  assert.equal(current.planId,"year");
+  assert.equal(current.id,"local_sub");
+  assert.equal(current.userId,"learner");
+  assert.equal(records.get(paid.id).status,"success");
+  assert.equal(records.get(paid.id).planId,"year");
+  assert.equal(access(end+2).planType,"annual");
+  await reconcile(paid,true);
+  await reconcile(failed,false);
+  assert.equal(records.size,1);
+  assert.equal(records.get(paid.id).status,"success");
+  const previousEnd=current.endDate.getTime();
+  await reconcile({...paid,id:"in_stale"},true);
+  assert.equal(records.size,1);
+  assert.equal(current.endDate.getTime(),previousEnd);
+  current.status="cancelled";
+  const later=JSON.parse(JSON.stringify(paid));
+  later.id="in_later";
+  later.lines.data[0].period={start:end+31536000,end:end+63072000};
+  await reconcile(later,true);
+  assert.equal(current.status,"cancelled");
+  assert.equal(records.size,1);
+  assert.ok(commits>=5);
+});
