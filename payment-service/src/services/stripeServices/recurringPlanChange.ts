@@ -17,28 +17,46 @@ interface ScheduleInput {
   targetPlan: RecurringPlan;
   targetAmount: number;
   currency: string;
+  currentCurrency?: string;
   accessEnd: Date;
   now?: number;
 }
 
+// Read the contracted recurring price, never the current catalogue amount.
+// A missing or non-standard price is not a verified billing amount.
+export function currentRecurringPrice(subscription: Stripe.Subscription, plan: RecurringPlan, currency: string) {
+  const item = subscription.items.data[0];
+  const price = item?.price;
+  if (subscription.items.data.length !== 1 || item?.quantity !== 1 ||
+      !price || price.type !== "recurring" || price.billing_scheme !== "per_unit" ||
+      price.recurring?.interval !== (plan === "monthly" ? "month" : "year") ||
+      price.recurring.interval_count !== 1 || price.recurring.usage_type !== "licensed" ||
+      price.currency.toUpperCase() !== currency.toUpperCase() ||
+      typeof price.unit_amount !== "number" || !Number.isSafeInteger(price.unit_amount) || price.unit_amount < 0) {
+    return null;
+  }
+  return { plan, amount: price.unit_amount / 100, currency: price.currency.toUpperCase() };
+}
+
 // Stripe is the scheduling authority. Do not create another subscription,
 // cancel the current subscription, or mutate local entitlement on scheduling.
-async function verifyRecurringChange(gateway: Stripe, input: ScheduleInput) {
+async function verifyRecurringChange(gateway: Stripe, input: ScheduleInput, existing?: Stripe.Subscription) {
   const now = input.now ?? Math.floor(Date.now() / 1000);
-  const currentPrice = recurringPriceId(input.currentPlan);
+  const configuredCurrentPrice = recurringPriceId(input.currentPlan);
   const targetPrice = recurringPriceId(input.targetPlan);
   const end = Math.floor(new Date(input.accessEnd).getTime() / 1000);
-  if (!currentPrice || !targetPrice || currentPrice === targetPrice ||
+  if (!configuredCurrentPrice || !targetPrice || configuredCurrentPrice === targetPrice ||
       input.currentPlan === input.targetPlan || !Number.isFinite(end) || end <= now + 60) {
     throw new PlanChangeConflict("Plan change is unavailable for this billing period.");
   }
-  const subscription = await gateway.subscriptions.retrieve(input.subscriptionId);
+  const subscription = existing ?? await gateway.subscriptions.retrieve(input.subscriptionId);
   const item = subscription.items.data[0];
+  const currentPrice = item?.price.id;
   if (!["active", "trialing"].includes(subscription.status) ||
       subscription.schedule || subscription.cancel_at_period_end || subscription.cancel_at ||
       subscription.collection_method !== "charge_automatically" || subscription.pending_update ||
       subscription.pause_collection || subscription.items.data.length !== 1 ||
-      item?.price.id !== currentPrice || item.quantity !== 1 ||
+      !currentPrice || currentPrice === targetPrice || item.quantity !== 1 ||
       item.current_period_end !== end ||
       (subscription.status === "trialing" && subscription.trial_end !== end)) {
     throw new PlanChangeConflict("Current Stripe subscription is not eligible for a scheduled plan change.");
@@ -51,6 +69,17 @@ async function verifyRecurringChange(gateway: Stripe, input: ScheduleInput) {
       subscription.application_fee_percent || subscription.transfer_data) {
     throw new PlanChangeConflict("Customized subscriptions require billing support for a plan change.");
   }
+  // A grandfathered price is valid only for the same Stripe product as
+  // the configured source plan, with the same recurring interval/currency.
+  // Do not require an old price to be active for new purchases.
+  if (currentPrice !== configuredCurrentPrice) {
+    const configured = await gateway.prices.retrieve(configuredCurrentPrice);
+    const sourceProduct = idOf(configured.product);
+    if (!sourceProduct || idOf(item.price.product) !== sourceProduct ||
+        !currentRecurringPrice(subscription, input.currentPlan, input.currentCurrency ?? input.currency)) {
+      throw new PlanChangeConflict("Current Stripe subscription price is not a verified source plan.");
+    }
+  }
   const price = await gateway.prices.retrieve(targetPrice);
   const interval: "month" | "year" = input.targetPlan === "monthly" ? "month" : "year";
   if (!price.active || price.type !== "recurring" || price.recurring?.interval !== interval ||
@@ -62,9 +91,11 @@ async function verifyRecurringChange(gateway: Stripe, input: ScheduleInput) {
   return { subscription, currentPrice, targetPrice, end, interval };
 }
 
-export async function readRecurringChangeOptions(gateway: Stripe, input: ScheduleInput) {
-  const unavailable = { eligible: false, scheduled: null, offer: null };
+export async function readRecurringChangeOptions(gateway: Stripe, input: ScheduleInput, allowChange = true) {
   const subscription = await gateway.subscriptions.retrieve(input.subscriptionId);
+  const recurringPrice = currentRecurringPrice(subscription, input.currentPlan, input.currentCurrency ?? input.currency);
+  const unavailable = { eligible: false, scheduled: null, offer: null, currentRecurringPrice: recurringPrice };
+  if (!allowChange) return unavailable;
   const scheduleId = idOf(subscription.schedule);
   if (scheduleId) {
     const schedule = await gateway.subscriptionSchedules.retrieve(scheduleId);
@@ -84,8 +115,8 @@ export async function readRecurringChangeOptions(gateway: Stripe, input: Schedul
     return unavailable;
   }
   try {
-    const { end } = await verifyRecurringChange(gateway, input);
-    return { eligible: true, scheduled: null, offer: {
+    const { end } = await verifyRecurringChange(gateway, input, subscription);
+    return { eligible: true, scheduled: null, currentRecurringPrice: recurringPrice, offer: {
       currentPlan: input.currentPlan, targetPlan: input.targetPlan,
       effectiveAt: new Date(end*1000).toISOString(), firstPaymentAt: new Date(end*1000).toISOString(),
       amountDueToday: 0, nextPaymentAmount: input.targetAmount, currency: input.currency,
