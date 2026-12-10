@@ -160,3 +160,59 @@ export function scheduledInvoicePlan(invoice: any): { plan: RecurringPlan; start
   }
   return { plan, start, end, scheduleId };
 }
+
+
+// Existing cancellation remains available even while a Zabbot plan change is
+// scheduled. Cancel the future phase and end the current one at its original
+// boundary in one Stripe update; do not release and then risk a failed cancel.
+export async function cancelWithRecurringSchedule(
+  gateway: Stripe, subscriptionId: string, accessEnd: Date | undefined,
+  immediately: boolean,
+): Promise<boolean> {
+  const subscription = await gateway.subscriptions.retrieve(subscriptionId);
+  const scheduleId = idOf(subscription.schedule);
+  if (!scheduleId) return false;
+  const schedule = await gateway.subscriptionSchedules.retrieve(scheduleId);
+  if (schedule.metadata?.zabbotRecurringChange !== "v1" ||
+      schedule.metadata?.zabbotScheduleId !== scheduleId ||
+      idOf(schedule.subscription) !== subscriptionId || schedule.status !== "active") {
+    throw new PlanChangeConflict("This Stripe schedule requires billing support for cancellation.");
+  }
+  if (immediately) {
+    await gateway.subscriptionSchedules.cancel(scheduleId, { invoice_now: false, prorate: false });
+    return true;
+  }
+  const end = Math.floor(new Date(accessEnd ?? 0).getTime() / 1000);
+  const phase = schedule.phases.find(p => p.start_date === schedule.current_phase?.start_date);
+  const price = idOf(phase?.items[0]?.price);
+  if (!phase || !price || phase.items.length !== 1 || phase.items[0].quantity !== 1 ||
+      phase.end_date !== end || schedule.current_phase?.end_date !== end ||
+      end <= Math.floor(Date.now()/1000)) {
+    throw new PlanChangeConflict("Billing period changed; refresh billing details before cancelling.");
+  }
+  const paymentMethod = idOf(phase.default_payment_method ?? subscription.default_payment_method);
+  const params: Stripe.SubscriptionScheduleUpdateParams = {
+    end_behavior: "cancel",
+    proration_behavior: "none",
+    phases: [{
+      start_date: phase.start_date, end_date: end,
+      items: [{ price, quantity: 1 }], proration_behavior: "none",
+      collection_method: "charge_automatically",
+      ...(paymentMethod ? {default_payment_method: paymentMethod} : {}),
+      ...(subscription.status === "trialing" && subscription.trial_end ? {trial_end: subscription.trial_end} : {}),
+      ...(phase.metadata ? {metadata: phase.metadata} : {}),
+    }],
+  };
+  const confirmed = (value: Stripe.SubscriptionSchedule) =>
+    value.end_behavior === "cancel" && value.current_phase?.end_date === end &&
+    !value.phases.some(p => p.start_date >= end);
+  let updated: Stripe.SubscriptionSchedule;
+  try {
+    updated = await gateway.subscriptionSchedules.update(scheduleId, params);
+  } catch (error) {
+    updated = await gateway.subscriptionSchedules.retrieve(scheduleId);
+    if (!confirmed(updated)) throw error;
+  }
+  if (!confirmed(updated)) throw new Error("Stripe did not confirm cancellation of the scheduled renewal.");
+  return true;
+}
