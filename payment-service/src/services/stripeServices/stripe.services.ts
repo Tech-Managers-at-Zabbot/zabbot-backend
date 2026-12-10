@@ -25,7 +25,7 @@ import { userSubscriptionService } from "../index";
 import userSubscriptionRepositories from "../../repositories/userSubscirptionRepositories/userSubscription.repositories";
 import subscriptionPlanRepositories from "../../repositories/subscriptionRepositories/subscription.repositories";
 
-import { isRecurringPlan, scheduleRecurringChange, PlanChangeConflict, scheduledInvoicePlan } from "./recurringPlanChange";
+import { isRecurringPlan, scheduleRecurringChange, PlanChangeConflict, scheduledInvoicePlan, cancelWithRecurringSchedule } from "./recurringPlanChange";
 
 const TRIAL_PERIOD_DAYS = 7;
 
@@ -855,9 +855,16 @@ const cancelUserSubscription = errorUtilities.withServiceErrorHandling(
     }
 
     try {
+      // Only Stripe recurring subscriptions can have an attached schedule.
+      // Do not alter the existing cancellation path for other identifiers.
+      const handledSchedule = userSubscription.gatewaySubscriptionId.startsWith("sub_")
+        ? await cancelWithRecurringSchedule(
+            stripe, userSubscription.gatewaySubscriptionId, userSubscription.endDate, cancelImmediately,
+          )
+        : false;
       if (cancelImmediately) {
         // Cancel immediately - user loses access right away
-        const canceledSubscription = await stripe.subscriptions.cancel(
+        if (!handledSchedule) await stripe.subscriptions.cancel(
           userSubscription.gatewaySubscriptionId,
         );
 
@@ -881,7 +888,7 @@ const cancelUserSubscription = errorUtilities.withServiceErrorHandling(
         );
       } else {
         // Cancel at period end - user keeps access until renewal date
-        const updatedSubscription = await stripe.subscriptions.update(
+        if (!handledSchedule) await stripe.subscriptions.update(
           userSubscription.gatewaySubscriptionId,
           {
             cancel_at_period_end: true,
@@ -920,6 +927,9 @@ const cancelUserSubscription = errorUtilities.withServiceErrorHandling(
         },
       );
     } catch (error: any) {
+      if (error instanceof PlanChangeConflict) {
+        throw errorUtilities.createError(error.message, StatusCodes.Conflict);
+      }
       console.error("Stripe cancellation error:", error);
       throw errorUtilities.createError(
         `Failed to cancel subscription: ${error.message}`,
