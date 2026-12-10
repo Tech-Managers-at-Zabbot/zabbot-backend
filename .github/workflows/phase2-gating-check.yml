@@ -74,6 +74,8 @@ jobs:
         run: npx ts-node --transpile-only payment-service/test/current-billing-subscription.regression.test.ts
       - name: Stripe checkout overlap regression tests (mocked gateway)
         run: npx ts-node --transpile-only payment-service/test/stripe-checkout-overlap.regression.test.ts
+      - name: Recurring plan transition regression tests (mocked Stripe)
+        run: npx ts-node --transpile-only payment-service/test/recurring-plan-change.regression.test.ts
       - name: Run pure entitlement policy unit tests
         run: npx ts-node shared/subscription-gating/entitlementDecision.test.ts
       - name: Run Express endpoint authorization integration tests (mocked database)
