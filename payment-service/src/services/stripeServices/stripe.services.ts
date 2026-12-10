@@ -30,9 +30,9 @@ import { isRecurringPlan, scheduleRecurringChange, PlanChangeConflict, scheduled
 const TRIAL_PERIOD_DAYS = 7;
 
 const getPlanChangeOptions = errorUtilities.withServiceErrorHandling(async (userId: string) => {
-  const unavailable = { eligible: false, scheduled: null, offer: null, subscriptionId: null };
+  const unavailable = { eligible: false, scheduled: null, offer: null, subscriptionId: null, currentRecurringPrice: null };
   const current = await userSubscriptionRepositories.getCurrentForBilling(userId);
-  if (!current || current.status !== SubscriptionStatus.ACTIVE ||
+  if (!current || (current.status !== SubscriptionStatus.ACTIVE && current.status !== SubscriptionStatus.CANCELLING) ||
       !current.gatewaySubscriptionId?.startsWith("sub_") || !current.endDate) {
     return responseUtilities.handleServicesResponse(StatusCodes.OK, "Plan change options", unavailable);
   }
@@ -42,11 +42,11 @@ const getPlanChangeOptions = errorUtilities.withServiceErrorHandling(async (user
   }
   const targetPlan = source.planType === "monthly" ? "annual" : "monthly";
   const target = await subscriptionPlanRepositories.getOne({ planType: targetPlan });
-  if (!target) return responseUtilities.handleServicesResponse(StatusCodes.OK, "Plan change options", unavailable);
   const options = await readRecurringChangeOptions(stripe, {
     subscriptionId: current.gatewaySubscriptionId, currentPlan: source.planType, targetPlan,
-    targetAmount: Number(target.price), currency: target.currency, accessEnd: current.endDate,
-  });
+    targetAmount: target ? Number(target.price) : 0, currency: target?.currency ?? source.currency,
+    currentCurrency: source.currency, accessEnd: current.endDate,
+  }, current.status === SubscriptionStatus.ACTIVE && !!target);
   return responseUtilities.handleServicesResponse(StatusCodes.OK, "Plan change options", {
     ...options, subscriptionId: current.id,
   });
@@ -78,6 +78,7 @@ const scheduleUserPlanChange = errorUtilities.withServiceErrorHandling(
         targetPlan,
         targetAmount: Number(target.price),
         currency: target.currency,
+        currentCurrency: source.currency,
         accessEnd: current.endDate,
       });
       return responseUtilities.handleServicesResponse(StatusCodes.OK, "Plan change scheduled successfully", result);
