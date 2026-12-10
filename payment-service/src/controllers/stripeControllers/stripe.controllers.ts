@@ -149,7 +149,15 @@ const schedulePlanChangeController = errorUtilities.withControllerErrorHandling(
   },
 );
 
+const getPlanChangeOptionsController = errorUtilities.withControllerErrorHandling(
+  async (request: JwtPayload, response: Response) => {
+    const result = await stripeServices.getPlanChangeOptions(request.user.userId);
+    return responseUtilities.responseHandler(response, result.message, result.statusCode, result.data);
+  },
+);
+
 export default {
+  getPlanChangeOptionsController,
   schedulePlanChangeController,
   createCheckoutSessionController,
   stripeWebhookController,
