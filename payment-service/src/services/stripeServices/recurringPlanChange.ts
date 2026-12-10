@@ -22,7 +22,7 @@ interface ScheduleInput {
 
 // Stripe is the scheduling authority. Do not create another subscription,
 // cancel the current subscription, or mutate local entitlement on scheduling.
-export async function scheduleRecurringChange(gateway: Stripe, input: ScheduleInput) {
+async function verifyRecurringChange(gateway: Stripe, input: ScheduleInput) {
   const now = input.now ?? Math.floor(Date.now() / 1000);
   const currentPrice = recurringPriceId(input.currentPlan);
   const targetPrice = recurringPriceId(input.targetPlan);
@@ -51,13 +51,52 @@ export async function scheduleRecurringChange(gateway: Stripe, input: ScheduleIn
     throw new PlanChangeConflict("Customized subscriptions require billing support for a plan change.");
   }
   const price = await gateway.prices.retrieve(targetPrice);
-  const interval = input.targetPlan === "monthly" ? "month" : "year";
+  const interval: "month" | "year" = input.targetPlan === "monthly" ? "month" : "year";
   if (!price.active || price.type !== "recurring" || price.recurring?.interval !== interval ||
       price.recurring.interval_count !== 1 || price.currency.toUpperCase() !== input.currency.toUpperCase() ||
       price.unit_amount !== Math.round(input.targetAmount * 100)) {
     throw new PlanChangeConflict("The new plan price could not be verified.");
   }
 
+  return { subscription, currentPrice, targetPrice, end, interval };
+}
+
+export async function readRecurringChangeOptions(gateway: Stripe, input: ScheduleInput) {
+  const unavailable = { eligible: false, scheduled: null, offer: null };
+  const subscription = await gateway.subscriptions.retrieve(input.subscriptionId);
+  const scheduleId = idOf(subscription.schedule);
+  if (scheduleId) {
+    const schedule = await gateway.subscriptionSchedules.retrieve(scheduleId);
+    const metadata = schedule.metadata;
+    const effective = Number(metadata?.zabbotEffectiveAt);
+    const now = input.now ?? Math.floor(Date.now() / 1000);
+    const phase = schedule.phases.find(p => p.start_date === effective);
+    if (schedule.status === "active" && idOf(schedule.subscription) === subscription.id &&
+        metadata?.zabbotRecurringChange === "v1" && metadata.zabbotScheduleId === scheduleId &&
+        metadata.zabbotTargetPlan === input.targetPlan && Number.isSafeInteger(effective) &&
+        effective > now && effective === Math.floor(new Date(input.accessEnd).getTime()/1000) &&
+        phase?.items.length === 1 && idOf(phase.items[0].price) === recurringPriceId(input.targetPlan) &&
+        schedule.end_behavior !== "cancel") {
+      return { ...unavailable, scheduled: { scheduleId, targetPlan: input.targetPlan,
+        effectiveAt: new Date(effective*1000).toISOString() } };
+    }
+    return unavailable;
+  }
+  try {
+    const { end } = await verifyRecurringChange(gateway, input);
+    return { eligible: true, scheduled: null, offer: {
+      currentPlan: input.currentPlan, targetPlan: input.targetPlan,
+      effectiveAt: new Date(end*1000).toISOString(), firstPaymentAt: new Date(end*1000).toISOString(),
+      amountDueToday: 0, nextPaymentAmount: input.targetAmount, currency: input.currency,
+    } };
+  } catch (error) {
+    if (error instanceof PlanChangeConflict) return unavailable;
+    throw error;
+  }
+}
+
+export async function scheduleRecurringChange(gateway: Stripe, input: ScheduleInput) {
+  const { subscription, currentPrice, targetPrice, end, interval } = await verifyRecurringChange(gateway, input);
   // Stripe permits only one attached schedule per subscription. Use a unique
   // idempotency key per operation (not per billing period: a released schedule
   // must not be reused). SDK retries reuse that key.

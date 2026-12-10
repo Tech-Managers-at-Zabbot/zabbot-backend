@@ -1,7 +1,7 @@
 // @ts-nocheck
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { scheduleRecurringChange, scheduledInvoicePlan, PlanChangeConflict, cancelWithRecurringSchedule, withRecurringBillingLock } from "../src/services/stripeServices/recurringPlanChange";
+import { scheduleRecurringChange, scheduledInvoicePlan, PlanChangeConflict, cancelWithRecurringSchedule, withRecurringBillingLock, readRecurringChangeOptions } from "../src/services/stripeServices/recurringPlanChange";
 
 process.env.MONTHLY_SUBSCRIPTION_PRICE_ID = "price_month";
 process.env.ANNUAL_SUBSCRIPTION_PRICE_ID = "price_year";
@@ -266,4 +266,29 @@ test("billing mutations share a transaction-scoped lock, reject contention, and 
   release();assert.equal(await first,"scheduled");
   await assert.rejects(withRecurringBillingLock(db,"abc",async()=>{throw Error("gateway failed");}),/gateway failed/);
   assert.equal(await withRecurringBillingLock(db,"ABC",async()=>"cancelled"),"cancelled");
+});
+
+test("read-only options match recurring offers, trials and existing scheduled changes",async()=>{
+  for(const source of ["monthly","annual"]){
+    const f=fixture(source,true);
+    const options=await readRecurringChangeOptions(f.gateway,f.input);
+    assert.equal(options.eligible,true);
+    assert.equal(options.offer.targetPlan,f.input.targetPlan);
+    assert.equal(options.offer.amountDueToday,0);
+    assert.equal(f.calls.length,0);
+    await scheduleRecurringChange(f.gateway,f.input);
+    const count=f.calls.length;
+    const scheduled=await readRecurringChangeOptions(f.gateway,f.input);
+    assert.equal(scheduled.eligible,false);
+    assert.equal(scheduled.scheduled.targetPlan,f.input.targetPlan);
+    assert.equal(f.calls.length,count);
+  }
+  for(const patch of [{status:"canceled"},{cancel_at_period_end:true},{status:"past_due"}]){
+    const f=fixture();Object.assign(f.sub,patch);
+    assert.equal((await readRecurringChangeOptions(f.gateway,f.input)).eligible,false);
+    assert.equal(f.calls.length,0);
+  }
+  const f=fixture();await scheduleRecurringChange(f.gateway,f.input);
+  f.behavior.foreign=true;
+  assert.deepEqual(await readRecurringChangeOptions(f.gateway,f.input),{eligible:false,scheduled:null,offer:null});
 });
