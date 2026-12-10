@@ -70,6 +70,10 @@ jobs:
         run: npx ts-node shared/leaderboard/quizScoringRules.test.ts
       - name: Free introductory quiz access policy regression tests
         run: npx ts-node shared/subscription-gating/quizAccessPolicy.test.ts
+      - name: Current subscription billing retrieval regression tests (mocked database)
+        run: npx ts-node --transpile-only payment-service/test/current-billing-subscription.regression.test.ts
+      - name: Stripe checkout overlap regression tests (mocked gateway)
+        run: npx ts-node --transpile-only payment-service/test/stripe-checkout-overlap.regression.test.ts
       - name: Run pure entitlement policy unit tests
         run: npx ts-node shared/subscription-gating/entitlementDecision.test.ts
       - name: Run Express endpoint authorization integration tests (mocked database)
