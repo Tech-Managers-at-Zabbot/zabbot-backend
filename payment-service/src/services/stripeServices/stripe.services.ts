@@ -25,7 +25,55 @@ import { userSubscriptionService } from "../index";
 import userSubscriptionRepositories from "../../repositories/userSubscirptionRepositories/userSubscription.repositories";
 import subscriptionPlanRepositories from "../../repositories/subscriptionRepositories/subscription.repositories";
 
+import { isRecurringPlan, scheduleRecurringChange, PlanChangeConflict, scheduledInvoicePlan, cancelWithRecurringSchedule, withRecurringBillingLock } from "./recurringPlanChange";
+
 const TRIAL_PERIOD_DAYS = 7;
+
+const scheduleUserPlanChange = errorUtilities.withServiceErrorHandling(
+  async (userId: string, subscriptionId: string, targetPlan: string) => {
+    if (!isRecurringPlan(targetPlan)) {
+      throw errorUtilities.createError("Only Monthly and Annual plan changes are supported.", StatusCodes.BadRequest);
+    }
+    try {
+      const { users_service_db } = await import("../../../../config/databases");
+      return await withRecurringBillingLock(users_service_db, subscriptionId, async transaction => {
+    const current = await userSubscriptionRepositories.getOne({
+      id: subscriptionId, userId, status: SubscriptionStatus.ACTIVE,
+    }, null, undefined, transaction);
+    if (!current || !current.gatewaySubscriptionId?.startsWith("sub_") || !current.endDate) {
+      throw errorUtilities.createError("Eligible active recurring subscription not found.", StatusCodes.NotFound);
+    }
+    const source = await subscriptionPlanRepositories.getOne({ id: current.planId }, null, undefined, transaction);
+    const target = await subscriptionPlanRepositories.getOne({ planType: targetPlan }, null, undefined, transaction);
+    if (!source || !target || !isRecurringPlan(source.planType) || source.planType === targetPlan) {
+      throw errorUtilities.createError("Requested recurring plan change is not available.", StatusCodes.Conflict);
+    }
+    try {
+      const result = await scheduleRecurringChange(stripe, {
+        subscriptionId: current.gatewaySubscriptionId,
+        currentPlan: source.planType,
+        targetPlan,
+        targetAmount: Number(target.price),
+        currency: target.currency,
+        accessEnd: current.endDate,
+      });
+      return responseUtilities.handleServicesResponse(StatusCodes.OK, "Plan change scheduled successfully", result);
+    } catch (error) {
+      if (error instanceof PlanChangeConflict) {
+        throw errorUtilities.createError(error.message, StatusCodes.Conflict);
+      }
+      console.error("Recurring plan change scheduling failed", current.id, error);
+      throw errorUtilities.createError("Plan change could not be confirmed. Refresh billing details before retrying.", StatusCodes.InternalServerError);
+    }
+      });
+    } catch (error) {
+      if (error instanceof PlanChangeConflict) {
+        throw errorUtilities.createError(error.message, StatusCodes.Conflict);
+      }
+      throw error;
+    }
+  },
+);
 
 const createCheckoutSession = errorUtilities.withServiceErrorHandling(
   async (subscriptionType: string, userId: string, useremail: string) => {
@@ -310,6 +358,12 @@ const handleSubscriptionDeleted = errorUtilities.withServiceErrorHandling(
 
 const handleInvoicePaymentSucceeded = errorUtilities.withServiceErrorHandling(
   async (invoice: any) => {
+    if (scheduledInvoicePlan(invoice)) {
+      const { reconcileRecurringChangeInvoice } = await import("./recurringPlanChangeInvoice");
+      await reconcileRecurringChangeInvoice(invoice, true);
+      return responseUtilities.handleServicesResponse(StatusCodes.OK, "Scheduled plan invoice processed", null);
+    }
+
     console.log("Processing invoice.payment_succeeded:", invoice.id);
 
     const existingTransaction = await transactionsRepositories.getOne({
@@ -651,6 +705,12 @@ const handleCheckoutSessionCompleted = errorUtilities.withServiceErrorHandling(
 // Handle failed renewal payments
 const handleInvoicePaymentFailed = errorUtilities.withServiceErrorHandling(
   async (invoice: any) => {
+    if (scheduledInvoicePlan(invoice)) {
+      const { reconcileRecurringChangeInvoice } = await import("./recurringPlanChangeInvoice");
+      await reconcileRecurringChangeInvoice(invoice, false);
+      return responseUtilities.handleServicesResponse(StatusCodes.OK, "Scheduled plan invoice processed", null);
+    }
+
     console.log("Processing invoice.payment_failed:", invoice.id);
 
     const existingTransaction = await transactionsRepositories.getOne({
@@ -784,11 +844,14 @@ const cancelUserSubscription = errorUtilities.withServiceErrorHandling(
     cancelImmediately: boolean = false,
   ) => {
     // Get the user's subscription from your database
+    try {
+      const { users_service_db } = await import("../../../../config/databases");
+      return await withRecurringBillingLock(users_service_db, subscriptionId, async transaction => {
     const userSubscription = await userSubscriptionRepositories.getOne({
       id: subscriptionId,
       userId: userId,
       status: SubscriptionStatus.ACTIVE,
-    });
+    }, null, undefined, transaction);
 
     if (!userSubscription) {
       throw errorUtilities.createError(
@@ -805,9 +868,16 @@ const cancelUserSubscription = errorUtilities.withServiceErrorHandling(
     }
 
     try {
+      // Only Stripe recurring subscriptions can have an attached schedule.
+      // Do not alter the existing cancellation path for other identifiers.
+      const handledSchedule = userSubscription.gatewaySubscriptionId.startsWith("sub_")
+        ? await cancelWithRecurringSchedule(
+            stripe, userSubscription.gatewaySubscriptionId, userSubscription.endDate, cancelImmediately,
+          )
+        : false;
       if (cancelImmediately) {
         // Cancel immediately - user loses access right away
-        const canceledSubscription = await stripe.subscriptions.cancel(
+        if (!handledSchedule) await stripe.subscriptions.cancel(
           userSubscription.gatewaySubscriptionId,
         );
 
@@ -823,7 +893,7 @@ const cancelUserSubscription = errorUtilities.withServiceErrorHandling(
               cancelledBy: "user",
               cancelledImmediately: true,
             },
-          },
+          }, transaction,
         );
 
         console.log(
@@ -831,7 +901,7 @@ const cancelUserSubscription = errorUtilities.withServiceErrorHandling(
         );
       } else {
         // Cancel at period end - user keeps access until renewal date
-        const updatedSubscription = await stripe.subscriptions.update(
+        if (!handledSchedule) await stripe.subscriptions.update(
           userSubscription.gatewaySubscriptionId,
           {
             cancel_at_period_end: true,
@@ -850,7 +920,7 @@ const cancelUserSubscription = errorUtilities.withServiceErrorHandling(
               cancelAtPeriodEnd: true,
               // periodEnd: new Date(updatedSubscription.current_period_end * 1000),
             },
-          },
+          }, transaction,
         );
 
         console.log(
@@ -870,11 +940,21 @@ const cancelUserSubscription = errorUtilities.withServiceErrorHandling(
         },
       );
     } catch (error: any) {
+      if (error instanceof PlanChangeConflict) {
+        throw errorUtilities.createError(error.message, StatusCodes.Conflict);
+      }
       console.error("Stripe cancellation error:", error);
       throw errorUtilities.createError(
         `Failed to cancel subscription: ${error.message}`,
         StatusCodes.InternalServerError,
       );
+    }
+      });
+    } catch (error) {
+      if (error instanceof PlanChangeConflict) {
+        throw errorUtilities.createError(error.message, StatusCodes.Conflict);
+      }
+      throw error;
     }
   },
 );
@@ -947,6 +1027,7 @@ const reactivateUserSubscription = errorUtilities.withServiceErrorHandling(
 );
 
 export default {
+  scheduleUserPlanChange,
   createCheckoutSession,
   handlePaymentIntentSucceeded,
   handlePaymentIntentFailed,

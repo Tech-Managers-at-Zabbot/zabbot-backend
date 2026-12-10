@@ -140,7 +140,17 @@ const reactivateSubscriptionController =
     },
   );
 
+const schedulePlanChangeController = errorUtilities.withControllerErrorHandling(
+  async (request: JwtPayload, response: Response) => {
+    const result = await stripeServices.scheduleUserPlanChange(
+      request.user.userId, request.params.subscriptionId, request.body.subscriptionType,
+    );
+    return responseUtilities.responseHandler(response, result.message, result.statusCode, result.data);
+  },
+);
+
 export default {
+  schedulePlanChangeController,
   createCheckoutSessionController,
   stripeWebhookController,
   cancelSubscriptionController,

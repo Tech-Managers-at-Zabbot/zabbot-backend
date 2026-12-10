@@ -16,6 +16,13 @@ router.post("/webhook", express.raw({ type: "application/json" }), stripeControl
 // localhost:3010/api/v1/payments/payment-services/stripe/webhook
 
 router.post(
+  "/schedule-plan-change/:subscriptionId",
+  generalAuthFunction,
+  JoiValidators.inputValidator(JoiValidators.recurringPlanChangeSchema),
+  stripeControllers.schedulePlanChangeController
+);
+
+router.post(
   "/cancel-subscription/:subscriptionId",
   generalAuthFunction,
   stripeControllers.cancelSubscriptionController

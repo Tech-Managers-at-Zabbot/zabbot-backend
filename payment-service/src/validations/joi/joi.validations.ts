@@ -85,7 +85,12 @@ const createSubscriptionPlanSchema = Joi.object({
 });
 
 
+const recurringPlanChangeSchema = Joi.object({
+  subscriptionType: Joi.string().valid("monthly", "annual").required(),
+});
+
 export default {
+  recurringPlanChangeSchema,
   stripeCreateCheckoutSessionSchema,
   createTransactionSchema,
   createSubscriptionPlanSchema,
