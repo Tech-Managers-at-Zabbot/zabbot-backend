@@ -1,5 +1,6 @@
 import type Stripe from "stripe";
 import { randomUUID } from "node:crypto";
+import { QueryTypes, type Sequelize, type Transaction } from "sequelize";
 
 export type RecurringPlan = "monthly" | "annual";
 export const isRecurringPlan = (value: unknown): value is RecurringPlan =>
@@ -215,4 +216,24 @@ export async function cancelWithRecurringSchedule(
   }
   if (!confirmed(updated)) throw new Error("Stripe did not confirm cancellation of the scheduled renewal.");
   return true;
+}
+
+
+// A transaction-scoped PostgreSQL advisory lock serializes both authenticated
+// billing mutations across service instances. Reject a competing request rather
+// than waiting while a gateway request is in flight. No schema changes needed.
+export async function withRecurringBillingLock<T>(
+  db: Sequelize, subscriptionId: string, work: (transaction: Transaction) => Promise<T>,
+): Promise<T> {
+  return db.transaction(async transaction => {
+    const rows = await db.query<{locked: boolean}>(
+      "SELECT pg_try_advisory_xact_lock(hashtextextended(:key, 0)) AS locked",
+      { replacements: { key: "zabbot-recurring-billing:" + subscriptionId.toLowerCase() },
+        type: QueryTypes.SELECT, transaction },
+    );
+    if (rows[0]?.locked !== true) {
+      throw new PlanChangeConflict("Another billing change is in progress. Refresh billing details before retrying.");
+    }
+    return work(transaction);
+  });
 }
