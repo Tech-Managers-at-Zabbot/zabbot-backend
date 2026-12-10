@@ -1,6 +1,6 @@
-import { Transaction } from "sequelize";
+import { Op, Transaction } from "sequelize";
 import { errorUtilities } from "../../../../shared/utilities";
-import UserSubscription from "../../../../shared/entities/payment-service-entities/subscriptions/userSubscriptions";
+import UserSubscription, { SubscriptionStatus } from "../../../../shared/entities/payment-service-entities/subscriptions/userSubscriptions";
 
 const userSubscriptionRepositories = {
   create: async (data: any, transaction?: Transaction) => {
@@ -89,6 +89,28 @@ const userSubscriptionRepositories = {
         500
       );
     }
+  },
+
+  // Read-only billing lookup. Preserve existing ACTIVE selection; only fall back
+  // to a period-end cancellation while its recorded access period is current.
+  // Do not use this display lookup to grant entitlement or authorize checkout.
+  getCurrentForBilling: async (userId: string, now = new Date()) => {
+    const active = await userSubscriptionRepositories.getOne({
+      userId,
+      status: SubscriptionStatus.ACTIVE,
+    });
+    if (active) return active;
+
+    return userSubscriptionRepositories.getOne(
+      {
+        userId,
+        status: SubscriptionStatus.CANCELLING,
+        startDate: { [Op.lte]: now },
+        endDate: { [Op.gt]: now },
+      },
+      null,
+      [["endDate", "DESC"], ["id", "ASC"]],
+    );
   },
 
   getAllCount: async () => {
