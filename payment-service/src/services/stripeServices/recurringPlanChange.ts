@@ -1,5 +1,6 @@
 import type Stripe from "stripe";
 import { randomUUID } from "node:crypto";
+import { isDeepStrictEqual } from "node:util";
 import { QueryTypes, type Sequelize, type Transaction } from "sequelize";
 
 export type RecurringPlan = "monthly" | "annual";
@@ -95,6 +96,32 @@ export async function readRecurringChangeOptions(gateway: Stripe, input: Schedul
   }
 }
 
+// Stripe can create a trial phase followed by a default same-price renewal
+// phase when converting an existing trialing subscription into a schedule.
+// Accept only that exact baseline shape, never an unrelated future change.
+function initialSchedulePhase(
+  schedule: Stripe.SubscriptionSchedule, subscription: Stripe.Subscription,
+  currentPrice: string, end: number,
+): Stripe.SubscriptionSchedule.Phase | undefined {
+  const [phase, renewal] = schedule.phases;
+  const trialing = subscription.status === "trialing";
+  const samePrice = (p: Stripe.SubscriptionSchedule.Phase) =>
+    p.items.length === 1 && idOf(p.items[0].price) === currentPrice && p.items[0].quantity === 1;
+  if (schedule.status !== "active" || idOf(schedule.subscription) !== subscription.id ||
+      schedule.end_behavior !== "release" || Object.keys(schedule.metadata ?? {}).length !== 0 ||
+      !phase || !schedule.current_phase || phase.start_date !== schedule.current_phase.start_date ||
+      phase.end_date !== end || schedule.current_phase.end_date !== end || phase.start_date >= end ||
+      !samePrice(phase) || (trialing ? phase.trial_end !== end : phase.trial_end != null)) {
+    return undefined;
+  }
+  if (schedule.phases.length === 1) return phase;
+  if (trialing && schedule.phases.length === 2 && renewal.start_date === end &&
+      renewal.end_date > end && renewal.trial_end == null && samePrice(renewal)) {
+    return phase;
+  }
+  return undefined;
+}
+
 export async function scheduleRecurringChange(gateway: Stripe, input: ScheduleInput) {
   const { subscription, currentPrice, targetPrice, end, interval } = await verifyRecurringChange(gateway, input);
   // Stripe permits only one attached schedule per subscription. Use a unique
@@ -119,11 +146,8 @@ export async function scheduleRecurringChange(gateway: Stripe, input: ScheduleIn
     value.metadata?.zabbotEffectiveAt === String(end) &&
     value.phases.some(p => p.start_date === end && p.items.length === 1 && idOf(p.items[0].price) === targetPrice);
   try {
-    const phase = schedule.phases[0];
-    if (schedule.status !== "active" || schedule.phases.length !== 1 ||
-        !schedule.current_phase || phase.start_date !== schedule.current_phase.start_date ||
-        phase.end_date !== end || phase.items.length !== 1 ||
-        idOf(phase.items[0].price) !== currentPrice) {
+    const phase = initialSchedulePhase(schedule, subscription, currentPrice, end);
+    if (!phase) {
       throw new PlanChangeConflict("Stripe billing dates changed; retry after refreshing the subscription.");
     }
     const current: Stripe.SubscriptionScheduleUpdateParams.Phase = {
@@ -158,10 +182,16 @@ export async function scheduleRecurringChange(gateway: Stripe, input: ScheduleIn
     // before attempting cleanup; never cancel the underlying subscription.
     const actual = await gateway.subscriptionSchedules.retrieve(schedule.id);
     if (!confirmed(actual)) {
-      if (actual.status === "active" && idOf(actual.subscription) === subscription.id &&
-          !actual.metadata?.zabbotRecurringChange && actual.phases.length === 1 &&
-          actual.current_phase?.end_date === end &&
-          idOf(actual.phases[0].items[0]?.price) === currentPrice) {
+      // Release only the exact unchanged baseline created by this operation.
+      // This also covers Stripe's two-phase trial baseline. Never release a
+      // schedule whose dates, phases, metadata or settings have changed.
+      if (actual.id === schedule.id &&
+          initialSchedulePhase(schedule, subscription, currentPrice, end) &&
+          initialSchedulePhase(actual, subscription, currentPrice, end) &&
+          isDeepStrictEqual(actual.phases, schedule.phases) &&
+          isDeepStrictEqual(actual.current_phase, schedule.current_phase) &&
+          isDeepStrictEqual(actual.metadata, schedule.metadata) &&
+          isDeepStrictEqual(actual.default_settings, schedule.default_settings)) {
         await gateway.subscriptionSchedules.release(schedule.id, {}, { idempotencyKey: "zabbot-plan-release-" + operation, maxNetworkRetries: 2 });
       } else {
         throw new Error("Plan change outcome needs billing reconciliation; do not retry checkout.");
