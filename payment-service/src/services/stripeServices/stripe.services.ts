@@ -25,9 +25,32 @@ import { userSubscriptionService } from "../index";
 import userSubscriptionRepositories from "../../repositories/userSubscirptionRepositories/userSubscription.repositories";
 import subscriptionPlanRepositories from "../../repositories/subscriptionRepositories/subscription.repositories";
 
-import { isRecurringPlan, scheduleRecurringChange, PlanChangeConflict, scheduledInvoicePlan, cancelWithRecurringSchedule, withRecurringBillingLock } from "./recurringPlanChange";
+import { isRecurringPlan, scheduleRecurringChange, PlanChangeConflict, scheduledInvoicePlan, cancelWithRecurringSchedule, withRecurringBillingLock, readRecurringChangeOptions } from "./recurringPlanChange";
 
 const TRIAL_PERIOD_DAYS = 7;
+
+const getPlanChangeOptions = errorUtilities.withServiceErrorHandling(async (userId: string) => {
+  const unavailable = { eligible: false, scheduled: null, offer: null, subscriptionId: null };
+  const current = await userSubscriptionRepositories.getCurrentForBilling(userId);
+  if (!current || current.status !== SubscriptionStatus.ACTIVE ||
+      !current.gatewaySubscriptionId?.startsWith("sub_") || !current.endDate) {
+    return responseUtilities.handleServicesResponse(StatusCodes.OK, "Plan change options", unavailable);
+  }
+  const source = await subscriptionPlanRepositories.getOne({ id: current.planId });
+  if (!source || !isRecurringPlan(source.planType)) {
+    return responseUtilities.handleServicesResponse(StatusCodes.OK, "Plan change options", unavailable);
+  }
+  const targetPlan = source.planType === "monthly" ? "annual" : "monthly";
+  const target = await subscriptionPlanRepositories.getOne({ planType: targetPlan });
+  if (!target) return responseUtilities.handleServicesResponse(StatusCodes.OK, "Plan change options", unavailable);
+  const options = await readRecurringChangeOptions(stripe, {
+    subscriptionId: current.gatewaySubscriptionId, currentPlan: source.planType, targetPlan,
+    targetAmount: Number(target.price), currency: target.currency, accessEnd: current.endDate,
+  });
+  return responseUtilities.handleServicesResponse(StatusCodes.OK, "Plan change options", {
+    ...options, subscriptionId: current.id,
+  });
+});
 
 const scheduleUserPlanChange = errorUtilities.withServiceErrorHandling(
   async (userId: string, subscriptionId: string, targetPlan: string) => {
@@ -1027,6 +1050,7 @@ const reactivateUserSubscription = errorUtilities.withServiceErrorHandling(
 );
 
 export default {
+  getPlanChangeOptions,
   scheduleUserPlanChange,
   createCheckoutSession,
   handlePaymentIntentSucceeded,
