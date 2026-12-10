@@ -348,6 +348,12 @@ const handleSubscriptionDeleted = errorUtilities.withServiceErrorHandling(
 
 const handleInvoicePaymentSucceeded = errorUtilities.withServiceErrorHandling(
   async (invoice: any) => {
+    if (scheduledInvoicePlan(invoice)) {
+      const { reconcileRecurringChangeInvoice } = await import("./recurringPlanChangeInvoice");
+      await reconcileRecurringChangeInvoice(invoice, true);
+      return responseUtilities.handleServicesResponse(StatusCodes.OK, "Scheduled plan invoice processed", null);
+    }
+
     console.log("Processing invoice.payment_succeeded:", invoice.id);
 
     const existingTransaction = await transactionsRepositories.getOne({
@@ -689,6 +695,12 @@ const handleCheckoutSessionCompleted = errorUtilities.withServiceErrorHandling(
 // Handle failed renewal payments
 const handleInvoicePaymentFailed = errorUtilities.withServiceErrorHandling(
   async (invoice: any) => {
+    if (scheduledInvoicePlan(invoice)) {
+      const { reconcileRecurringChangeInvoice } = await import("./recurringPlanChangeInvoice");
+      await reconcileRecurringChangeInvoice(invoice, false);
+      return responseUtilities.handleServicesResponse(StatusCodes.OK, "Scheduled plan invoice processed", null);
+    }
+
     console.log("Processing invoice.payment_failed:", invoice.id);
 
     const existingTransaction = await transactionsRepositories.getOne({
