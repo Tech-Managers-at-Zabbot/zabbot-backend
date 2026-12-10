@@ -1,7 +1,7 @@
 // @ts-nocheck
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { scheduleRecurringChange, scheduledInvoicePlan, PlanChangeConflict } from "../src/services/stripeServices/recurringPlanChange";
+import { scheduleRecurringChange, scheduledInvoicePlan, PlanChangeConflict, cancelWithRecurringSchedule } from "../src/services/stripeServices/recurringPlanChange";
 
 process.env.MONTHLY_SUBSCRIPTION_PRICE_ID = "price_month";
 process.env.ANNUAL_SUBSCRIPTION_PRICE_ID = "price_year";
@@ -199,4 +199,51 @@ test("scheduled invoice reconciliation preserves old access on failure, switches
   assert.equal(current.status,"cancelled");
   assert.equal(records.size,1);
   assert.ok(commits>=5);
+});
+
+test("scheduled cancellation preserves paid-through date, removes future phase and does not prorate", async () => {
+  for (const trial of [false,true]) {
+    const f=fixture("monthly",trial);
+    await scheduleRecurringChange(f.gateway,f.input);
+    assert.equal(await cancelWithRecurringSchedule(f.gateway,f.sub.id,f.input.accessEnd,false),true);
+    const params=f.calls.at(-1)[1];
+    assert.equal(params.end_behavior,"cancel");
+    assert.equal(params.proration_behavior,"none");
+    assert.equal(params.phases.length,1);
+    assert.equal(params.phases[0].end_date,end);
+    assert.equal(params.phases[0].items[0].price,f.currentPrice);
+    assert.equal(params.phases[0].trial_end,trial?end:undefined);
+    assert.equal(params.phases[0].default_payment_method,"pm_test");
+  }
+});
+test("no attached schedule preserves legacy cancellation path; foreign or stale schedule fails closed",async()=>{
+  const f=fixture();
+  assert.equal(await cancelWithRecurringSchedule(f.gateway,f.sub.id,f.input.accessEnd,false),false);
+  assert.equal(f.calls.length,0);
+  await scheduleRecurringChange(f.gateway,f.input);
+  const count=f.calls.length;
+  f.behavior.foreign=true;
+  await assert.rejects(cancelWithRecurringSchedule(f.gateway,f.sub.id,f.input.accessEnd,false),PlanChangeConflict);
+  f.behavior.foreign=false;
+  await assert.rejects(cancelWithRecurringSchedule(f.gateway,f.sub.id,new Date((end+100)*1000),false),PlanChangeConflict);
+  assert.equal(f.calls.length,count);
+});
+test("scheduled cancellation recovers a confirmed timeout, rejects failed updates, and supports immediate cancellation",async()=>{
+  const f=fixture();
+  await scheduleRecurringChange(f.gateway,f.input);
+  f.behavior.failUpdate=true;
+  await assert.rejects(cancelWithRecurringSchedule(f.gateway,f.sub.id,f.input.accessEnd,false),/update failed/);
+  f.behavior.failUpdate=false;
+  f.behavior.timeoutAfterUpdate=true;
+  assert.equal(await cancelWithRecurringSchedule(f.gateway,f.sub.id,f.input.accessEnd,false),true);
+  const g=fixture();
+  await scheduleRecurringChange(g.gateway,g.input);
+  let cancelled=0;
+  g.gateway.subscriptionSchedules.cancel=async(id,params)=>{
+    assert.equal(id,"sub_sched_test");
+    assert.deepEqual(params,{invoice_now:false,prorate:false});
+    cancelled++;
+  };
+  assert.equal(await cancelWithRecurringSchedule(g.gateway,g.sub.id,g.input.accessEnd,true),true);
+  assert.equal(cancelled,1);
 });
