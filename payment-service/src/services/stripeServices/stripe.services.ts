@@ -25,7 +25,45 @@ import { userSubscriptionService } from "../index";
 import userSubscriptionRepositories from "../../repositories/userSubscirptionRepositories/userSubscription.repositories";
 import subscriptionPlanRepositories from "../../repositories/subscriptionRepositories/subscription.repositories";
 
+import { isRecurringPlan, scheduleRecurringChange, PlanChangeConflict, scheduledInvoicePlan } from "./recurringPlanChange";
+
 const TRIAL_PERIOD_DAYS = 7;
+
+const scheduleUserPlanChange = errorUtilities.withServiceErrorHandling(
+  async (userId: string, subscriptionId: string, targetPlan: string) => {
+    if (!isRecurringPlan(targetPlan)) {
+      throw errorUtilities.createError("Only Monthly and Annual plan changes are supported.", StatusCodes.BadRequest);
+    }
+    const current = await userSubscriptionRepositories.getOne({
+      id: subscriptionId, userId, status: SubscriptionStatus.ACTIVE,
+    });
+    if (!current || !current.gatewaySubscriptionId?.startsWith("sub_") || !current.endDate) {
+      throw errorUtilities.createError("Eligible active recurring subscription not found.", StatusCodes.NotFound);
+    }
+    const source = await subscriptionPlanRepositories.getOne({ id: current.planId });
+    const target = await subscriptionPlanRepositories.getOne({ planType: targetPlan });
+    if (!source || !target || !isRecurringPlan(source.planType) || source.planType === targetPlan) {
+      throw errorUtilities.createError("Requested recurring plan change is not available.", StatusCodes.Conflict);
+    }
+    try {
+      const result = await scheduleRecurringChange(stripe, {
+        subscriptionId: current.gatewaySubscriptionId,
+        currentPlan: source.planType,
+        targetPlan,
+        targetAmount: Number(target.price),
+        currency: target.currency,
+        accessEnd: current.endDate,
+      });
+      return responseUtilities.handleServicesResponse(StatusCodes.OK, "Plan change scheduled successfully", result);
+    } catch (error) {
+      if (error instanceof PlanChangeConflict) {
+        throw errorUtilities.createError(error.message, StatusCodes.Conflict);
+      }
+      console.error("Recurring plan change scheduling failed", current.id, error);
+      throw errorUtilities.createError("Plan change could not be confirmed. Refresh billing details before retrying.", StatusCodes.InternalServerError);
+    }
+  },
+);
 
 const createCheckoutSession = errorUtilities.withServiceErrorHandling(
   async (subscriptionType: string, userId: string, useremail: string) => {
@@ -947,6 +985,7 @@ const reactivateUserSubscription = errorUtilities.withServiceErrorHandling(
 );
 
 export default {
+  scheduleUserPlanChange,
   createCheckoutSession,
   handlePaymentIntentSucceeded,
   handlePaymentIntentFailed,
