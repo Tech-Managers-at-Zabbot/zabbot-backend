@@ -25,7 +25,7 @@ import { userSubscriptionService } from "../index";
 import userSubscriptionRepositories from "../../repositories/userSubscirptionRepositories/userSubscription.repositories";
 import subscriptionPlanRepositories from "../../repositories/subscriptionRepositories/subscription.repositories";
 
-import { isRecurringPlan, scheduleRecurringChange, PlanChangeConflict, scheduledInvoicePlan, cancelWithRecurringSchedule } from "./recurringPlanChange";
+import { isRecurringPlan, scheduleRecurringChange, PlanChangeConflict, scheduledInvoicePlan, cancelWithRecurringSchedule, withRecurringBillingLock } from "./recurringPlanChange";
 
 const TRIAL_PERIOD_DAYS = 7;
 
@@ -34,14 +34,17 @@ const scheduleUserPlanChange = errorUtilities.withServiceErrorHandling(
     if (!isRecurringPlan(targetPlan)) {
       throw errorUtilities.createError("Only Monthly and Annual plan changes are supported.", StatusCodes.BadRequest);
     }
+    try {
+      const { users_service_db } = await import("../../../../config/databases");
+      return await withRecurringBillingLock(users_service_db, subscriptionId, async transaction => {
     const current = await userSubscriptionRepositories.getOne({
       id: subscriptionId, userId, status: SubscriptionStatus.ACTIVE,
-    });
+    }, null, undefined, transaction);
     if (!current || !current.gatewaySubscriptionId?.startsWith("sub_") || !current.endDate) {
       throw errorUtilities.createError("Eligible active recurring subscription not found.", StatusCodes.NotFound);
     }
-    const source = await subscriptionPlanRepositories.getOne({ id: current.planId });
-    const target = await subscriptionPlanRepositories.getOne({ planType: targetPlan });
+    const source = await subscriptionPlanRepositories.getOne({ id: current.planId }, null, undefined, transaction);
+    const target = await subscriptionPlanRepositories.getOne({ planType: targetPlan }, null, undefined, transaction);
     if (!source || !target || !isRecurringPlan(source.planType) || source.planType === targetPlan) {
       throw errorUtilities.createError("Requested recurring plan change is not available.", StatusCodes.Conflict);
     }
@@ -61,6 +64,13 @@ const scheduleUserPlanChange = errorUtilities.withServiceErrorHandling(
       }
       console.error("Recurring plan change scheduling failed", current.id, error);
       throw errorUtilities.createError("Plan change could not be confirmed. Refresh billing details before retrying.", StatusCodes.InternalServerError);
+    }
+      });
+    } catch (error) {
+      if (error instanceof PlanChangeConflict) {
+        throw errorUtilities.createError(error.message, StatusCodes.Conflict);
+      }
+      throw error;
     }
   },
 );
@@ -834,11 +844,14 @@ const cancelUserSubscription = errorUtilities.withServiceErrorHandling(
     cancelImmediately: boolean = false,
   ) => {
     // Get the user's subscription from your database
+    try {
+      const { users_service_db } = await import("../../../../config/databases");
+      return await withRecurringBillingLock(users_service_db, subscriptionId, async transaction => {
     const userSubscription = await userSubscriptionRepositories.getOne({
       id: subscriptionId,
       userId: userId,
       status: SubscriptionStatus.ACTIVE,
-    });
+    }, null, undefined, transaction);
 
     if (!userSubscription) {
       throw errorUtilities.createError(
@@ -880,7 +893,7 @@ const cancelUserSubscription = errorUtilities.withServiceErrorHandling(
               cancelledBy: "user",
               cancelledImmediately: true,
             },
-          },
+          }, transaction,
         );
 
         console.log(
@@ -907,7 +920,7 @@ const cancelUserSubscription = errorUtilities.withServiceErrorHandling(
               cancelAtPeriodEnd: true,
               // periodEnd: new Date(updatedSubscription.current_period_end * 1000),
             },
-          },
+          }, transaction,
         );
 
         console.log(
@@ -935,6 +948,13 @@ const cancelUserSubscription = errorUtilities.withServiceErrorHandling(
         `Failed to cancel subscription: ${error.message}`,
         StatusCodes.InternalServerError,
       );
+    }
+      });
+    } catch (error) {
+      if (error instanceof PlanChangeConflict) {
+        throw errorUtilities.createError(error.message, StatusCodes.Conflict);
+      }
+      throw error;
     }
   },
 );
