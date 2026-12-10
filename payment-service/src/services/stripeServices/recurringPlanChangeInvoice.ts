@@ -1,3 +1,4 @@
+import { v4 } from "uuid";
 import { users_service_db } from "../../../../config/databases";
 import UserSubscription, { SubscriptionStatus } from "../../../../shared/entities/payment-service-entities/subscriptions/userSubscriptions";
 import SubscriptionPlan from "../../../../shared/entities/payment-service-entities/subscriptions/subscriptions";
@@ -90,7 +91,7 @@ export async function reconcileRecurringChangeInvoice(invoice: any, paid: boolea
       },
     };
     if (existing) await existing.update(data, { transaction: dbTransaction });
-    else await Transactions.create(data, { transaction: dbTransaction });
+    else await Transactions.create({ ...data, id: v4() }, { transaction: dbTransaction });
 
     // A failed attempt does not advance the plan or access date. Keep the
     // existing subscription reserved for Stripe's retry; the entitlement
