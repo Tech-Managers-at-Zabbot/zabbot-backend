@@ -36,12 +36,14 @@ export async function scheduleRecurringChange(gateway: Stripe, input: ScheduleIn
       subscription.collection_method !== "charge_automatically" || subscription.pending_update ||
       subscription.pause_collection || subscription.items.data.length !== 1 ||
       item?.price.id !== currentPrice || item.quantity !== 1 ||
-      item.current_period_end !== end) {
+      item.current_period_end !== end ||
+      (subscription.status === "trialing" && subscription.trial_end !== end)) {
     throw new PlanChangeConflict("Current Stripe subscription is not eligible for a scheduled plan change.");
   }
   // The existing checkout sells a single standard price. Do not silently
   // rewrite customized subscriptions with discounts, tax rates or add-ons.
-  if (subscription.discounts?.length || subscription.default_tax_rates?.length ||
+  if (subscription.pending_invoice_item_interval || subscription.default_source || subscription.on_behalf_of ||
+      subscription.discounts?.length || subscription.default_tax_rates?.length ||
       item.discounts?.length || item.tax_rates?.length || subscription.automatic_tax?.enabled ||
       subscription.application_fee_percent || subscription.transfer_data) {
     throw new PlanChangeConflict("Customized subscriptions require billing support for a plan change.");
@@ -79,8 +81,9 @@ export async function scheduleRecurringChange(gateway: Stripe, input: ScheduleIn
       end_date: end,
       items: [{ price: currentPrice, quantity: 1 }],
       proration_behavior: "none",
-      ...(phase.trial_end && phase.trial_end > now ? { trial_end: phase.trial_end } : {}),
-      ...(phase.default_payment_method ? { default_payment_method: idOf(phase.default_payment_method) } : {}),
+      ...(subscription.status === "trialing" && subscription.trial_end ? { trial_end: subscription.trial_end } : {}),
+      ...(idOf(phase.default_payment_method ?? subscription.default_payment_method) ? { default_payment_method: idOf(phase.default_payment_method ?? subscription.default_payment_method)! } : {}),
+      collection_method: "charge_automatically",
       ...(phase.metadata ? { metadata: phase.metadata } : {}),
     };
     const next: Stripe.SubscriptionScheduleUpdateParams.Phase = {
@@ -88,6 +91,8 @@ export async function scheduleRecurringChange(gateway: Stripe, input: ScheduleIn
       duration: { interval, interval_count: 1 },
       items: [{ price: targetPrice, quantity: 1 }],
       billing_cycle_anchor: "phase_start",
+      collection_method: "charge_automatically",
+      ...(idOf(phase.default_payment_method ?? subscription.default_payment_method) ? { default_payment_method: idOf(phase.default_payment_method ?? subscription.default_payment_method)! } : {}),
       proration_behavior: "none",
       metadata,
     };
