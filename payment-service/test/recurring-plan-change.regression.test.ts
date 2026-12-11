@@ -226,6 +226,21 @@ test("scheduled invoice reconciliation preserves old access on failure, switches
   assert.equal(records.get(directPaid.id).id,directId);
   assert.equal(records.get(directPaid.id).status,"success");
   assert.equal(createdIds.size,2);
+
+  // Stripe's invoice total, not the catalogue price, is the payment evidence.
+  Object.assign(current,initialSubscription);
+  records.clear();
+  const taxedPaid={...paid,id:"in_taxed",automatic_tax:{enabled:true,status:"complete"},amount_paid:12150,amount_due:12150};
+  const taxedFailed={...taxedPaid,status:"open",amount_paid:0,amount_remaining:12150};
+  await reconcile(taxedFailed,false);
+  assert.equal(records.get(taxedPaid.id).amount,121.5);
+  assert.equal(current.planId,"month");
+  assert.equal(current.endDate.getTime(),end*1000);
+  await reconcile(taxedPaid,true);
+  assert.equal(records.get(taxedPaid.id).amount,121.5);
+  assert.equal(records.get(taxedPaid.id).status,"success");
+  assert.equal(current.planId,"year");
+  assert.equal(access(end+2).planType,"annual");
 });
 
 test("scheduled cancellation preserves paid-through date, removes future phase and does not prorate", async () => {
@@ -410,4 +425,88 @@ test("R4-002 actual recurring price remains available for read-only cancelling s
   assert.equal((await readRecurringChangeOptions(f.gateway,f.input,false)).currentRecurringPrice,null);
   const g=fixture("annual");
   assert.deepEqual((await readRecurringChangeOptions(g.gateway,g.input)).currentRecurringPrice,{plan:"annual",amount:112.5,currency:"USD"});
+});
+
+test("R4-001 automatic tax enabled and disabled survive current and legacy plan changes in both directions, trials and cancellation", async()=>{
+  for(const enabled of [false,true]) for(const source of ["monthly","annual"]) for(const trial of [false,true]) for(const legacy of [false,true]){
+    const f=legacy?grandfathered(source,trial):fixture(source,trial);
+    const tax={enabled,liability:null,disabled_reason:null};
+    f.sub.automatic_tax=tax;
+    f.original.default_settings={automatic_tax:tax};
+    if(legacy) for(const p of f.original.phases) p.automatic_tax=tax;
+    const options=await readRecurringChangeOptions(f.gateway,f.input);
+    assert.equal(options.eligible,true);
+    assert.equal(options.offer.automaticTaxEnabled,enabled);
+    assert.equal(options.offer.amountDueToday,0);
+    assert.equal(f.calls.length,0);
+    const result=await scheduleRecurringChange(f.gateway,f.input);
+    assert.equal(result.automaticTaxEnabled,enabled);
+    const [current,next]=f.calls[1][1].phases;
+    assert.deepEqual(current.automatic_tax,{enabled});
+    assert.deepEqual(next.automatic_tax,{enabled});
+    assert.equal(current.items[0].price,legacy?f.legacy:f.currentPrice);
+    assert.equal(current.end_date,end);
+    assert.equal(current.trial_end,trial?end:undefined);
+    assert.equal(next.items[0].price,f.targetPrice);
+    assert.equal(next.start_date,end);
+    assert.equal(next.trial_end,undefined);
+    assert.equal(next.proration_behavior,"none");
+    assert.equal((await readRecurringChangeOptions(f.gateway,f.input)).eligible,false);
+    assert.equal(await cancelWithRecurringSchedule(f.gateway,f.sub.id,f.input.accessEnd,false),true);
+    const cancel=f.calls.at(-1)[1];
+    assert.deepEqual(cancel.phases[0].automatic_tax,{enabled});
+    assert.equal(cancel.phases[0].items[0].price,legacy?f.legacy:f.currentPrice);
+    assert.equal(cancel.phases[0].end_date,end);
+    assert.equal(cancel.proration_behavior,"none");
+  }
+});
+test("R4-001 tax liability is preserved and read-only fields are never sent",async()=>{
+  for(const liability of [{type:"self",account:null},{type:"account",account:{id:"acct_test"}}]){
+    const f=fixture();
+    const tax={enabled:true,liability,disabled_reason:null};
+    f.sub.automatic_tax=tax;
+    f.original.default_settings={automatic_tax:tax};
+    const expected={enabled:true,liability:liability.type==="self"?{type:"self"}:{type:"account",account:"acct_test"}};
+    await scheduleRecurringChange(f.gateway,f.input);
+    for(const phase of f.calls[1][1].phases) assert.deepEqual(phase.automatic_tax,expected);
+    await cancelWithRecurringSchedule(f.gateway,f.sub.id,f.input.accessEnd,false);
+    assert.deepEqual(f.calls.at(-1)[1].phases[0].automatic_tax,expected);
+  }
+});
+test("R4-001 tax mismatch fails closed and tax-enabled subscriptions retain manual tax and discount safeguards",async()=>{
+  const f=fixture();
+  f.sub.automatic_tax={enabled:true};
+  f.original.default_settings={automatic_tax:{enabled:false}};
+  await assert.rejects(scheduleRecurringChange(f.gateway,f.input),PlanChangeConflict);
+  assert.deepEqual(f.calls.map(c=>c[0]),["create","release"]);
+  for(const patch of [{default_tax_rates:["txr_test"]},{discounts:["di_test"]},{automatic_tax:{enabled:true,liability:{type:"account"}}}]){
+    const g=fixture();g.sub.automatic_tax={enabled:true};Object.assign(g.sub,patch);
+    assert.equal((await readRecurringChangeOptions(g.gateway,g.input)).eligible,false);
+    await assert.rejects(scheduleRecurringChange(g.gateway,g.input),PlanChangeConflict);
+    assert.equal(g.calls.length,0);
+  }
+  const h=fixture();
+  h.sub.automatic_tax={enabled:true};h.original.default_settings={automatic_tax:{enabled:true}};
+  const update=h.gateway.subscriptionSchedules.update;
+  h.gateway.subscriptionSchedules.update=async(id,params,opts)=>{
+    const modified=structuredClone(params);modified.phases[1].automatic_tax={enabled:false};
+    return update(id,modified,opts);
+  };
+  await assert.rejects(scheduleRecurringChange(h.gateway,h.input),/reconciliation/);
+  assert.equal(h.calls.some(c=>c[0]==="release"),false);
+});
+test("R4-001 tax-enabled timeout recovery and cancellation preserve the confirmed tax setting",async()=>{
+  const f=fixture();f.sub.automatic_tax={enabled:true};f.original.default_settings={automatic_tax:{enabled:true}};
+  f.behavior.timeoutAfterUpdate=true;
+  await scheduleRecurringChange(f.gateway,f.input);
+  assert.equal(await cancelWithRecurringSchedule(f.gateway,f.sub.id,f.input.accessEnd,false),true);
+  assert.equal(f.calls.some(c=>c[0]==="release"),false);
+  const g=fixture();g.sub.automatic_tax={enabled:true};g.original.default_settings={automatic_tax:{enabled:true}};
+  await scheduleRecurringChange(g.gateway,g.input);
+  const update=g.gateway.subscriptionSchedules.update;
+  g.gateway.subscriptionSchedules.update=async(id,params,opts)=>{
+    const modified=structuredClone(params);modified.phases[0].automatic_tax={enabled:false};
+    return update(id,modified,opts);
+  };
+  await assert.rejects(cancelWithRecurringSchedule(g.gateway,g.sub.id,g.input.accessEnd,false),/did not confirm/);
 });
