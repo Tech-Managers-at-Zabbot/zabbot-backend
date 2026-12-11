@@ -847,7 +847,7 @@ const getSingleUserDetailsService = errorUtilities.withServiceErrorHandling(
     return responseUtilities.handleServicesResponse(
       StatusCodes.OK,
       GeneralResponses.PROCESS_SUCCESSFUL,
-      { ...newUser, completedLessonsCount, totalLessonsCount },
+      { ...newUser, timeZone: getUser.timeZone ?? null, completedLessonsCount, totalLessonsCount },
     );
   },
 );
