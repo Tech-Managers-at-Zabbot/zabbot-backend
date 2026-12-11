@@ -47,3 +47,48 @@ test("DST transition does not double-credit or miss next local calendar day", ()
   assert.equal(nextStreak(state(1, 1, before), sameDay, zone), null);
   assert.equal(nextStreak(state(1, 1, before), nextDay, zone)?.currentStreak, 2);
 });
+
+test("ACH-001: authenticated profile returns stored timezone without changing existing profile data", async () => {
+  // Load the real service with in-memory dependencies. No DB or network.
+  const Module = require("node:module");
+  const originalLoad = Module._load;
+  const servicePath = require.resolve("../../user-service/src/services/authServices/emailAuth.services");
+  let storedZone: string | null = "Africa/Lagos";
+  const profile = { id: "learner", currentStreak: 1, longestStreak: 3,
+    lastStreakDate: "2026-12-10T10:52:14.984Z", firstVerifiedActivityAt: "2026-09-13T08:41:02.102Z" };
+  const repo = {
+    getOne: async (filter: { id: string }) => {
+      assert.equal(filter.id, profile.id);
+      return { ...profile, timeZone: storedZone, password: "not-for-response" };
+    },
+    extractUserDetails: async () => ({ ...profile }),
+  };
+  const defaultExport = (value: unknown) => ({ __esModule: true, default: value });
+  Module._load = function (request: string, parent: any, isMain: boolean) {
+    if (parent?.filename !== servicePath) return originalLoad.call(this, request, parent, isMain);
+    if (request.endsWith("/users.repositories")) return defaultExport(repo);
+    if (request.endsWith("/userLesson/user-lesson")) return defaultExport({ count: async () => 1 });
+    if (request.endsWith("/lesson/lesson")) return defaultExport({ count: async () => 39 });
+    if (request.endsWith("/shared/utilities")) return {
+      errorUtilities: { withServiceErrorHandling: (fn: unknown) => fn },
+      responseUtilities: { handleServicesResponse: (status: number, message: string, data: unknown) => ({ status, message, data }) },
+    };
+    if (request.endsWith("/statusCodes.responses")) return { StatusCodes: { OK: 200 } };
+    if (request.endsWith("/general.responses")) return { GeneralResponses: { PROCESS_SUCCESSFUL: "success" } };
+    return defaultExport({});
+  };
+  let service: any;
+  try {
+    service = require(servicePath).default;
+  } finally {
+    Module._load = originalLoad;
+    delete require.cache[servicePath];
+  }
+  for (const zone of ["Africa/Lagos", "America/New_York", null]) {
+    storedZone = zone;
+    const result = await service.getSingleUserDetailsService(profile.id);
+    assert.equal(result.status, 200);
+    assert.deepEqual(result.data, { ...profile, timeZone: zone, completedLessonsCount: 1, totalLessonsCount: 39 });
+    assert.ok(!("password" in result.data));
+  }
+});
