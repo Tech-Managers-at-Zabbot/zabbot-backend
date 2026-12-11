@@ -11,6 +11,28 @@ export const recurringPriceId = (plan: RecurringPlan) =>
 const idOf = (value: any): string | undefined => typeof value === "string" ? value : value?.id;
 export class PlanChangeConflict extends Error {}
 
+type AutomaticTax = NonNullable<Stripe.SubscriptionScheduleUpdateParams.Phase["automatic_tax"]>;
+type TaxSnapshot = { enabled: boolean; liability?: { type: "self" | "account"; account?: string | Stripe.Account | null } | null };
+
+// Copy only writable tax settings, not disabled_reason or expanded account objects.
+function automaticTaxSettings(value?: TaxSnapshot | null): AutomaticTax {
+  const enabled = value?.enabled === true;
+  const liability = value?.liability;
+  if (!liability) return { enabled };
+  if (liability.type === "self") return { enabled, liability: { type: "self" } };
+  const account = idOf(liability.account);
+  if (liability.type === "account" && account) return { enabled, liability: { type: "account", account } };
+  throw new PlanChangeConflict("Automatic tax liability could not be verified.");
+}
+
+function phaseTaxMatches(schedule: Stripe.SubscriptionSchedule, phase: Stripe.SubscriptionSchedule.Phase, expected: AutomaticTax): boolean {
+  try {
+    return isDeepStrictEqual(automaticTaxSettings(phase.automatic_tax ?? schedule.default_settings?.automatic_tax), expected);
+  } catch {
+    return false;
+  }
+}
+
 interface ScheduleInput {
   subscriptionId: string;
   currentPlan: RecurringPlan;
@@ -65,7 +87,7 @@ async function verifyRecurringChange(gateway: Stripe, input: ScheduleInput, exis
   // rewrite customized subscriptions with discounts, tax rates or add-ons.
   if (subscription.pending_invoice_item_interval || subscription.default_source || subscription.on_behalf_of ||
       subscription.discounts?.length || subscription.default_tax_rates?.length ||
-      item.discounts?.length || item.tax_rates?.length || subscription.automatic_tax?.enabled ||
+      item.discounts?.length || item.tax_rates?.length ||
       subscription.application_fee_percent || subscription.transfer_data) {
     throw new PlanChangeConflict("Customized subscriptions require billing support for a plan change.");
   }
@@ -88,7 +110,7 @@ async function verifyRecurringChange(gateway: Stripe, input: ScheduleInput, exis
     throw new PlanChangeConflict("The new plan price could not be verified.");
   }
 
-  return { subscription, currentPrice, targetPrice, end, interval };
+  return { subscription, currentPrice, targetPrice, end, interval, automaticTax: automaticTaxSettings(subscription.automatic_tax) };
 }
 
 export async function readRecurringChangeOptions(gateway: Stripe, input: ScheduleInput, allowChange = true) {
@@ -115,11 +137,12 @@ export async function readRecurringChangeOptions(gateway: Stripe, input: Schedul
     return unavailable;
   }
   try {
-    const { end } = await verifyRecurringChange(gateway, input, subscription);
+    const { end, automaticTax } = await verifyRecurringChange(gateway, input, subscription);
     return { eligible: true, scheduled: null, currentRecurringPrice: recurringPrice, offer: {
       currentPlan: input.currentPlan, targetPlan: input.targetPlan,
       effectiveAt: new Date(end*1000).toISOString(), firstPaymentAt: new Date(end*1000).toISOString(),
       amountDueToday: 0, nextPaymentAmount: input.targetAmount, currency: input.currency,
+      automaticTaxEnabled: automaticTax.enabled,
     } };
   } catch (error) {
     if (error instanceof PlanChangeConflict) return unavailable;
@@ -154,7 +177,7 @@ function initialSchedulePhase(
 }
 
 export async function scheduleRecurringChange(gateway: Stripe, input: ScheduleInput) {
-  const { subscription, currentPrice, targetPrice, end, interval } = await verifyRecurringChange(gateway, input);
+  const { subscription, currentPrice, targetPrice, end, interval, automaticTax } = await verifyRecurringChange(gateway, input);
   // Stripe permits only one attached schedule per subscription. Use a unique
   // idempotency key per operation (not per billing period: a released schedule
   // must not be reused). SDK retries reuse that key.
@@ -175,16 +198,18 @@ export async function scheduleRecurringChange(gateway: Stripe, input: ScheduleIn
     value.metadata?.zabbotRecurringChange === "v1" &&
     value.metadata?.zabbotTargetPlan === input.targetPlan &&
     value.metadata?.zabbotEffectiveAt === String(end) &&
-    value.phases.some(p => p.start_date === end && p.items.length === 1 && idOf(p.items[0].price) === targetPrice);
+    value.phases.some(p => p.start_date === end && p.items.length === 1 && idOf(p.items[0].price) === targetPrice && phaseTaxMatches(value, p, automaticTax)) &&
+    value.phases.some(p => p.end_date === end && p.items.length === 1 && idOf(p.items[0].price) === currentPrice && phaseTaxMatches(value, p, automaticTax));
   try {
     const phase = initialSchedulePhase(schedule, subscription, currentPrice, end);
-    if (!phase) {
-      throw new PlanChangeConflict("Stripe billing dates changed; retry after refreshing the subscription.");
+    if (!phase || !schedule.phases.every(p => phaseTaxMatches(schedule, p, automaticTax))) {
+      throw new PlanChangeConflict("Stripe billing dates or tax settings changed; retry after refreshing the subscription.");
     }
     const current: Stripe.SubscriptionScheduleUpdateParams.Phase = {
       start_date: phase.start_date,
       end_date: end,
       items: [{ price: currentPrice, quantity: 1 }],
+      automatic_tax: automaticTax,
       proration_behavior: "none",
       ...(subscription.status === "trialing" && subscription.trial_end ? { trial_end: subscription.trial_end } : {}),
       ...(idOf(phase.default_payment_method ?? subscription.default_payment_method) ? { default_payment_method: idOf(phase.default_payment_method ?? subscription.default_payment_method)! } : {}),
@@ -195,6 +220,7 @@ export async function scheduleRecurringChange(gateway: Stripe, input: ScheduleIn
       start_date: end,
       duration: { interval, interval_count: 1 },
       items: [{ price: targetPrice, quantity: 1 }],
+      automatic_tax: automaticTax,
       billing_cycle_anchor: "phase_start",
       collection_method: "charge_automatically",
       ...(idOf(phase.default_payment_method ?? subscription.default_payment_method) ? { default_payment_method: idOf(phase.default_payment_method ?? subscription.default_payment_method)! } : {}),
@@ -232,7 +258,8 @@ export async function scheduleRecurringChange(gateway: Stripe, input: ScheduleIn
   }
   return { scheduleId: schedule.id, currentPlan: input.currentPlan, targetPlan: input.targetPlan,
     effectiveAt: new Date(end * 1000).toISOString(), firstPaymentAt: new Date(end * 1000).toISOString(),
-    amountDueToday: 0, nextPaymentAmount: input.targetAmount, currency: input.currency };
+    amountDueToday: 0, nextPaymentAmount: input.targetAmount, currency: input.currency,
+    automaticTaxEnabled: automaticTax.enabled };
 }
 
 // Use the immutable subscription metadata snapshot and billed line, not the
@@ -292,12 +319,13 @@ export async function cancelWithRecurringSchedule(
     throw new PlanChangeConflict("Billing period changed; refresh billing details before cancelling.");
   }
   const paymentMethod = idOf(phase.default_payment_method ?? subscription.default_payment_method);
+  const automaticTax = automaticTaxSettings(subscription.automatic_tax);
   const params: Stripe.SubscriptionScheduleUpdateParams = {
     end_behavior: "cancel",
     proration_behavior: "none",
     phases: [{
       start_date: phase.start_date, end_date: end,
-      items: [{ price, quantity: 1 }], proration_behavior: "none",
+      items: [{ price, quantity: 1 }], automatic_tax: automaticTax, proration_behavior: "none",
       collection_method: "charge_automatically",
       ...(paymentMethod ? {default_payment_method: paymentMethod} : {}),
       ...(subscription.status === "trialing" && subscription.trial_end ? {trial_end: subscription.trial_end} : {}),
@@ -306,7 +334,8 @@ export async function cancelWithRecurringSchedule(
   };
   const confirmed = (value: Stripe.SubscriptionSchedule) =>
     value.end_behavior === "cancel" && value.current_phase?.end_date === end &&
-    !value.phases.some(p => p.start_date >= end);
+    !value.phases.some(p => p.start_date >= end) &&
+    value.phases.some(p => p.end_date === end && phaseTaxMatches(value, p, automaticTax));
   let updated: Stripe.SubscriptionSchedule;
   try {
     updated = await gateway.subscriptionSchedules.update(scheduleId, params);
