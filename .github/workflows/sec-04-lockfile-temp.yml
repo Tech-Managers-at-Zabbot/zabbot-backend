@@ -1,0 +1,46 @@
+name: SEC-04 lockfile generation
+on:
+  push:
+    branches: [temp/sec-04-shell-quote-lockfile]
+permissions:
+  contents: read
+jobs:
+  generate:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+      - name: Generate isolated lockfile
+        working-directory: pronunciation-feedback-service
+        run: |
+          cp package-lock.json /tmp/before.json
+          npm view shell-quote@1.12.0 version engines dependencies --json
+          npm update shell-quote --package-lock-only --ignore-scripts --no-audit --no-fund
+          git diff --exit-code -- package.json
+          node - <<'NODE'
+          const assert=require('assert'),fs=require('fs');
+          const a=require('/tmp/before.json'),b=require('./package-lock.json');
+          const changes=[...new Set([...Object.keys(a.packages),...Object.keys(b.packages)])].filter(k=>JSON.stringify(a.packages[k])!==JSON.stringify(b.packages[k]));
+          console.log('CHANGES '+JSON.stringify(changes));
+          for(const k of changes)console.log('ENTRY '+JSON.stringify([k,b.packages[k]]));
+          assert.deepStrictEqual(changes,['node_modules/shell-quote']);
+          assert.equal(b.packages['node_modules/shell-quote'].version,'1.12.0');
+          NODE
+          git hash-object package-lock.json
+      - uses: actions/upload-artifact@v4
+        with:
+          name: sec-04-lockfile
+          path: pronunciation-feedback-service/package-lock.json
+      - name: Clean install and compatibility
+        working-directory: pronunciation-feedback-service
+        run: |
+          npm ci --ignore-scripts --no-audit --no-fund
+          node - <<'NODE'
+          const assert=require('assert'),q=require('shell-quote');
+          assert.equal(require('shell-quote/package.json').version,'1.12.0');
+          assert.deepStrictEqual(q.parse(q.quote(['hello world','plain'])),['hello world','plain']);
+          assert.equal(typeof require('find-exec'),'function');
+          assert.equal(typeof require('play-sound'),'function');
+          NODE
