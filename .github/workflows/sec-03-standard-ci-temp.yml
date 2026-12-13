@@ -1,0 +1,98 @@
+name: SEC-03 equivalent standard CI
+
+on:
+  push:
+    branches: [temp/sec-03-form-data-lockfiles]
+
+permissions:
+  contents: read
+
+jobs:
+  typecheck:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    env:
+      CI: "true"
+      ONNXRUNTIME_NODE_INSTALL: "skip"
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: 46b41fef7cc477b282c3255bf7eb81cae400b225
+      - name: Verify exact PR head
+        run: test "$(git rev-parse HEAD)" = "46b41fef7cc477b282c3255bf7eb81cae400b225"
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+      - name: Install native canvas build libraries
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends libcairo2-dev libpango1.0-dev libjpeg-dev libgif-dev librsvg2-dev libpixman-1-dev
+      - name: Install build dependencies without migrations
+        shell: bash
+        run: |
+          set -euo pipefail
+          npm ci --include=dev
+          for dir in config shared user-service lesson-service payment-service pronunciation-feedback-service; do
+            echo "::group::Install $dir"
+            (cd "$dir" && npm ci --include=dev --onnxruntime-node-install=skip)
+            echo "::endgroup::"
+          done
+      - name: Type-check dependency projects
+        shell: bash
+        run: |
+          set -euo pipefail
+          for dir in config shared user-service lesson-service payment-service pronunciation-feedback-service; do
+            echo "::group::Build $dir"
+            (cd "$dir" && npm run build)
+            echo "::endgroup::"
+          done
+      - name: Verify new user and subscription alert event policy
+        run: npx ts-node shared/admin-alerts/alertPolicy.test.ts
+      - name: Verify admin alert outbox user validation
+        run: npx ts-node shared/admin-alerts/workerUser.test.ts
+      - name: Verified learning streak and achievement milestone regression tests
+        run: npx ts-node shared/achievements/streakProgress.test.ts
+      - name: Subscriber achievement leaderboard policy regression tests
+        run: npx ts-node shared/leaderboard/subscriberEligibility.test.ts
+      - name: My Points v1 server-side award policy regression tests
+        run: npx ts-node shared/leaderboard/pointsAwardPolicy.test.ts
+      - name: Òwe signed speech attestation regression tests
+        run: npx ts-node shared/leaderboard/oweAttestation.test.ts
+      - name: Daily Word signed playback proof regression tests
+        run: npx ts-node shared/leaderboard/dailyGoalPlaybackProof.test.ts
+      - name: Flashcard study proof and anti-replay regression tests
+        run: npx ts-node shared/leaderboard/flashcardStudyProof.test.ts
+      - name: Prospective quiz award and unscored practice regression tests
+        run: npx ts-node shared/leaderboard/quizScoringRules.test.ts
+      - name: Free introductory quiz access policy regression tests
+        run: npx ts-node shared/subscription-gating/quizAccessPolicy.test.ts
+      - name: Current subscription billing retrieval regression tests (mocked database)
+        run: npx ts-node --transpile-only payment-service/test/current-billing-subscription.regression.test.ts
+      - name: Stripe checkout overlap regression tests (mocked gateway)
+        run: npx ts-node --transpile-only payment-service/test/stripe-checkout-overlap.regression.test.ts
+      - name: Recurring plan transition regression tests (mocked Stripe)
+        run: npx ts-node --transpile-only payment-service/test/recurring-plan-change.regression.test.ts
+      - name: Run pure entitlement policy unit tests
+        run: npx ts-node shared/subscription-gating/entitlementDecision.test.ts
+      - name: Run Express endpoint authorization integration tests (mocked database)
+        run: npx ts-node --transpile-only shared/subscription-gating/apiEnforcement.integration.test.ts
+      - name: Journey-progress service and repository regression tests (mocked DB constraint)
+        run: npx ts-node --transpile-only lesson-service/test/user-course-progress.regression.test.ts
+      - name: Daily Word verified-completion achievement regression tests
+        run: npx ts-node lesson-service/src/services/dailyGoalServices/dailyGoalAchievementPolicy.test.ts
+      - name: Daily Word local-date and reuse cutoff regression tests
+        run: npx ts-node --transpile-only lesson-service/test/daily-word-date.regression.test.ts
+      - name: Pàrà evidence-limited transcript scoring regression tests
+        run: npx ts-node --transpile-only pronunciation-feedback-service/test/transcription-scoring.regression.test.ts
+      - name: Pàrà experimental acoustic tone comparison unit tests
+        run: npx ts-node --transpile-only pronunciation-feedback-service/test/acoustic-tone-scoring.regression.test.ts
+      - name: Pàrà Yoruba vowel-diacritic and syllable-tone regression tests
+        run: npx ts-node --transpile-only pronunciation-feedback-service/test/yoruba-tone-analysis.regression.test.ts
+
+      - name: Pàrà Phase 2 pitch guidance and alignment regression tests
+        run: npx ts-node --transpile-only pronunciation-feedback-service/test/para-pitch-feedback.regression.test.ts
+      - name: Pàrà STAGING scoring diagnostics and shadow calibration regression tests
+        run: npx ts-node --transpile-only pronunciation-feedback-service/test/para-scoring-diagnostics.regression.test.ts
+
+      - name: Pàrà STAGING conditional ASR and tone reliability gate regression
+        run: npx ts-node --transpile-only pronunciation-feedback-service/test/para-asr-evidence-gating.regression.test.ts
