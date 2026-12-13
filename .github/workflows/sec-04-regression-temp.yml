@@ -1,0 +1,52 @@
+name: SEC-04 exact head regression validation
+on:
+  push:
+    branches: [temp/sec-04-shell-quote-lockfile]
+permissions:
+  contents: read
+jobs:
+  validate:
+    runs-on: ubuntu-latest
+    env:
+      ONNXRUNTIME_NODE_INSTALL: skip
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: 81fb8b4736db84151b403f5d2c1d904e201e7c61
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+      - name: Verify exact commit and lockfile
+        run: |
+          test "$(git rev-parse HEAD)" = "81fb8b4736db84151b403f5d2c1d904e201e7c61"
+          test "$(git hash-object pronunciation-feedback-service/package-lock.json)" = "1333270963cb9f11678c8d286e51f5908694c964"
+      - name: Install and build all backend projects
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y libcairo2-dev libpango1.0-dev libjpeg-dev libgif-dev librsvg2-dev
+          for d in . config shared user-service payment-service lesson-service notification-service waiting-list-service ededun-service pronunciation-feedback-service; do
+            (cd "$d"; npm ci --no-audit --no-fund)
+          done
+          for d in . config shared user-service payment-service lesson-service notification-service waiting-list-service ededun-service pronunciation-feedback-service; do
+            (cd "$d"; npm run build --if-present)
+          done
+      - name: Dependency compatibility and security regression
+        working-directory: pronunciation-feedback-service
+        run: |
+          node - <<'NODE'
+          const assert=require('assert'),q=require('shell-quote');
+          assert.equal(require('shell-quote/package.json').version,'1.12.0');
+          assert.deepStrictEqual(q.parse(q.quote(['hello world','plain'])),['hello world','plain']);
+          assert.equal(typeof require('find-exec'),'function');
+          assert.equal(typeof require('play-sound'),'function');
+          const quoted=q.quote([{op:'x\ny'}]);
+          assert(!quoted.includes('\n') || quoted.includes('\\\n') || quoted.includes("'"));
+          NODE
+      - name: All seven pronunciation regression suites
+        working-directory: pronunciation-feedback-service
+        run: |
+          set -euo pipefail
+          for f in test/*.regression.test.ts; do
+            npx ts-node --transpile-only "$f"
+          done
