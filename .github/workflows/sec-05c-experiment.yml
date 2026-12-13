@@ -1,0 +1,108 @@
+name: SEC-05C isolated TensorFlow experiment
+on:
+  push:
+    branches: ["temp/sec-05c-tensorflow-compatibility"]
+permissions:
+  contents: read
+jobs:
+  compare:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    env:
+      CI: "true"
+      ONNXRUNTIME_NODE_INSTALL: "skip"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+      - run: sudo apt-get update && sudo apt-get install -y libcairo2-dev libpango1.0-dev libjpeg-dev libgif-dev librsvg2-dev libpixman-1-dev
+      - name: Install baseline and capture exact helper source
+        working-directory: pronunciation-feedback-service
+        run: |
+          npm ci --include=dev --onnxruntime-node-install=skip
+          cat > sec05-bench.cjs <<'EOF'
+          const assert=require('node:assert/strict'),fs=require('node:fs'),{performance}=require('node:perf_hooks'),ts=require('typescript');
+          const tf=require(process.argv[2]);
+          const source=fs.readFileSync('src/services/pronunciation-feedback.service.ts','utf8');
+          const ast=ts.createSourceFile('service.ts',source,ts.ScriptTarget.Latest,true);
+          const names=['normalizeAudio','rms','matchVolumes'];
+          const declarations=ast.statements.filter(s=>ts.isVariableStatement(s)&&s.declarationList.declarations.some(d=>names.includes(d.name.getText(ast))));
+          assert.equal(declarations.length,3);
+          const js=ts.transpileModule(declarations.map(s=>s.getText(ast)).join('\n'),{compilerOptions:{target:ts.ScriptTarget.ES2020}}).outputText;
+          const helpers=new Function('tf',js+';return {normalizeAudio,rms,matchVolumes};')(tf);
+          (async()=>{
+            await tf.ready(); console.log('backend',tf.getBackend());
+            assert.equal(tf.getBackend(),process.argv[2].endsWith('-node')?'tensorflow':'cpu');
+            const fixtures=[['silence',8000,0],['near-silence',8000,1e-9],['short',8000,.3],['normal',32000,.8],['long',480000,.7]];
+            const results={}; const baseline=tf.memory().numTensors;
+            for(const [name,n,amp] of fixtures){
+              const a=Float32Array.from({length:n},(_,i)=>amp*Math.sin(i*.071));
+              const b=Float32Array.from({length:n},(_,i)=>amp*.37*Math.cos(i*.093));
+              const times=[];let output;
+              for(let j=0;j<12;j++){
+                const start=performance.now();
+                const x=tf.tensor2d([Array.from(a)]),y=tf.tensor2d([Array.from(b)]);
+                const nx=helpers.normalizeAudio(x),ny=helpers.normalizeAudio(y);
+                const rms=await helpers.rms(nx);
+                const [,scaled]=await helpers.matchVolumes(nx,ny);
+                const arrays=[Array.from(await nx.data()),Array.from(await ny.data()),Array.from(await scaled.data())];
+                assert.ok(Number.isFinite(rms)&&arrays.every(v=>v.every(Number.isFinite)));
+                output={rms,arrays}; tf.dispose([x,y,nx,ny,scaled]);
+                assert.equal(tf.memory().numTensors,baseline);
+                if(j>=2)times.push(performance.now()-start);
+              }
+              times.sort((a,b)=>a-b);results[name]={...output,medianMs:times[5],maxMs:times.at(-1)};
+              console.log(name,'median ms',times[5],'max ms',times.at(-1),'memory',JSON.stringify(process.memoryUsage()));
+            }
+            fs.writeFileSync(process.argv[3],JSON.stringify(results));
+          })().catch(e=>{console.error(e);process.exitCode=1});
+          EOF
+          node sec05-bench.cjs @tensorflow/tfjs-node /tmp/sec05-native.json
+      - name: Generate candidate dependency tree in runner only
+        working-directory: pronunciation-feedback-service
+        run: |
+          npm pkg delete 'dependencies.@tensorflow/tfjs-node'
+          npm pkg set 'dependencies.@tensorflow/tfjs=4.22.0'
+          npm install --package-lock-only --ignore-scripts --no-audit --no-fund
+          node -e 'const a=require("node:assert/strict"),p=require("./package-lock.json").packages; for(const k of Object.keys(p)) a.ok(!/(^|\/)node_modules\/(tar|@mapbox\/node-pre-gyp|@tensorflow\/tfjs-node)$/.test(k),k); a.equal(p["node_modules/@tensorflow/tfjs"].version,"4.22.0")'
+          sed -i 's|from "@tensorflow/tfjs-node"|from "@tensorflow/tfjs"|' src/services/pronunciation-feedback.service.ts
+          npm ci --include=dev --onnxruntime-node-install=skip
+          npm ls @tensorflow/tfjs
+          node sec05-bench.cjs @tensorflow/tfjs /tmp/sec05-js.json
+      - name: Compare numerical outputs and latency
+        run: |
+          node <<'EOF'
+          const a=require('node:assert/strict'),native=require('/tmp/sec05-native.json'),js=require('/tmp/sec05-js.json');
+          for(const k of Object.keys(native)){
+            const x=native[k],y=js[k];let max=0;
+            a.ok(Math.abs(x.rms-y.rms)<=1e-5,k+' RMS');
+            for(let j=0;j<x.arrays.length;j++){a.equal(x.arrays[j].length,y.arrays[j].length);for(let i=0;i<x.arrays[j].length;i++)max=Math.max(max,Math.abs(x.arrays[j][i]-y.arrays[j][i]));}
+            console.log(k,JSON.stringify({maxAbsoluteDifference:max,nativeMedianMs:x.medianMs,jsMedianMs:y.medianMs,jsMaxMs:y.maxMs,ratio:y.medianMs/x.medianMs}));
+            a.ok(max<=1e-5,k+' numerical difference');
+            a.ok(y.medianMs<=Math.max(250,x.medianMs*5),k+' preliminary latency budget');
+          }
+          EOF
+      - name: Build all ten backend projects
+        run: |
+          npm ci --include=dev
+          for dir in config shared user-service lesson-service payment-service pronunciation-feedback-service ededun-service notification-service waiting-list-service; do
+            if [ "$dir" != pronunciation-feedback-service ]; then (cd "$dir" && npm ci --include=dev --onnxruntime-node-install=skip); fi
+            (cd "$dir" && npm run build)
+          done
+          npm run build
+      - name: Run all seven Para regression suites
+        run: |
+          for test in pronunciation-feedback-service/test/*.regression.test.ts; do
+            npx ts-node --transpile-only "$test"
+          done
+      - name: Check ONNX native runtime loads
+        working-directory: pronunciation-feedback-service
+        run: node -e 'const ort=require("onnxruntime-node"); require("node:assert/strict").equal(typeof ort.InferenceSession.create,"function")'
+      - name: Preserve candidate manifest and lockfile for review
+        uses: actions/upload-artifact@v4
+        with:
+          name: sec05c-candidate
+          path: |
+            pronunciation-feedback-service/package.json
+            pronunciation-feedback-service/package-lock.json
