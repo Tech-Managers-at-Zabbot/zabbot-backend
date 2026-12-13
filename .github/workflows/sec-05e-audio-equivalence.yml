@@ -1,0 +1,62 @@
+name: SEC-05E identical WAV scoring comparison
+on:
+  push:
+    branches: ["temp/sec-05e-audio-equivalence"]
+permissions:
+  contents: read
+jobs:
+  compare:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      ONNXRUNTIME_NODE_INSTALL: skip
+      ZABBOT_PARA_ACOUSTIC_SCORING_V1: "true"
+      ZABBOT_PARA_TRANSCRIPT_SCORING_V2: "true"
+      ZABBOT_PARA_PITCH_FEEDBACK_V2: "true"
+      ZABBOT_PARA_PITCH_GRAPH_OCTAVE_REPAIR_V1: "true"
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: 334def271ed0ad5e8b574966ee14824c9065bbc0
+      - uses: actions/checkout@v4
+        with:
+          ref: 16832dd6e1a97d6ba62802543b6295a86f27b557
+          path: candidate
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+      - run: sudo apt-get update && sudo apt-get install -y libcairo2-dev libpango1.0-dev libjpeg-dev libgif-dev librsvg2-dev libpixman-1-dev
+      - name: Install both exact revisions
+        run: |
+          (cd pronunciation-feedback-service && npm ci --include=dev --onnxruntime-node-install=skip)
+          (cd candidate/pronunciation-feedback-service && npm ci --include=dev --onnxruntime-node-install=skip)
+      - name: Execute actual scoring blocks with identical WAV inputs
+        run: |
+          cat > /tmp/sec05e.cjs <<'EOF'
+          const fs=require('fs'),assert=require('node:assert/strict'),path=require('path');
+          const tf=require(process.argv[2]),ts=require('typescript');
+          require('ts-node').register({transpileOnly:true});
+          const {WaveFile}=require('wavefile'),{decode}=require('node-wav');
+          const source=fs.readFileSync('src/services/pronunciation-feedback.service.ts','utf8');
+          const ast=ts.createSourceFile('service.ts',source,ts.ScriptTarget.Latest,true);
+          const names=['normalizeAudio','rms','matchVolumes','isInvalid'];
+          const helpers=ast.statements.filter(s=>ts.isVariableStatement(s)&&s.declarationList.declarations.some(d=>names.includes(d.name.getText(ast))));
+          assert.equal(helpers.length,4);
+          const extract=(a,b)=>{const i=source.indexOf(a),j=source.indexOf(b,i);assert.ok(i>=0&&j>i);return source.slice(i,j)};
+          const scoring=extract('let selectedSimilarity = combinedSimilarity;','// Diagnostic mode changes neither');
+          const remark=extract('let remark = "";','// Upload results');
+          const imports={};
+          for(const p of ['acoustic-tone-scoring','yoruba-tone-analysis','para-pitch-feedback','para-asr-evidence-gating','transcription-scoring'])Object.assign(imports,require(path.resolve('src/services/'+p)));
+          const code=helpers.map(s=>s.getText(ast)).join('\n')+'\nasync function evaluate(masterRawAudio,userRawAudio){const sampleRate=16000;const masterTensor=tf.tensor2d([Array.from(masterRawAudio)]),userTensor=tf.tensor2d([Array.from(userRawAudio)]);const n1=normalizeAudio(masterTensor),n2=normalizeAudio(userTensor);await rms(n1);await rms(n2);const [,scaled]=await matchVolumes(masterTensor,userTensor);tf.dispose([masterTensor,userTensor,n1,n2,scaled]);const trustedYorubaWord="OMI",masterTranscription="omi",userTranscription="omi",isInLesson=false,combinedSimilarity=transcriptScore(userTranscription,masterTranscription);'+scoring+remark+'return {finalScore,remark,pitchFeedback,scorePath,asrEvidenceDecision};}';
+          const js=ts.transpileModule(code,{compilerOptions:{target:ts.ScriptTarget.ES2020}}).outputText;
+          const evaluate=new Function('tf','errorUtilities','sampleRate',...Object.keys(imports),js+';return evaluate;')(tf,{createError:(m,s)=>Object.assign(new Error(m),{status:s})},16000,...Object.values(imports));
+          function wav(name,shape){const n=24000;let phase=0;const samples=Int16Array.from({length:n},(_,i)=>{const t=i/n;phase+=2*Math.PI*190*Math.pow(2,shape(t)/12)/16000;return Math.round(9000*Math.min(1,t*30,(1-t)*30)*(Math.sin(phase)+.1*Math.sin(2*phase)))});const w=new WaveFile();w.fromScratch(1,16000,'16',samples);fs.writeFileSync('/tmp/sec05-'+name+'.wav',w.toBuffer());}
+          (async()=>{await tf.ready();assert.equal(tf.getBackend(),process.argv[2].endsWith('-node')?'tensorflow':'cpu');if(process.argv[2].endsWith('-node')){wav('reference',t=>t<=.5?t*6:(1-t)*6);wav('matching',t=>t<=.5?t*6:(1-t)*6);wav('opposite',t=>-(t<=.5?t*6:(1-t)*6));wav('mixed',t=>t<=.5?t*6:-(1-t)*6);}
+          const read=n=>decode(fs.readFileSync('/tmp/sec05-'+n+'.wav')).channelData[0];const result={};for(const n of ['matching','opposite','mixed']){result[n]=await evaluate(read('reference'),read(n));assert.ok(Number.isFinite(result[n].finalScore));assert.ok(result[n].pitchFeedback);console.log(n,result[n].finalScore,result[n].remark,result[n].scorePath);}
+          fs.writeFileSync(process.argv[3],JSON.stringify(result));})().catch(e=>{console.error(e);process.exitCode=1});
+          EOF
+          cp /tmp/sec05e.cjs pronunciation-feedback-service/sec05e.cjs
+          cp /tmp/sec05e.cjs candidate/pronunciation-feedback-service/sec05e.cjs
+          (cd pronunciation-feedback-service && node sec05e.cjs @tensorflow/tfjs-node /tmp/native.json)
+          (cd candidate/pronunciation-feedback-service && node sec05e.cjs @tensorflow/tfjs /tmp/js.json)
+          node -e 'const a=require("node:assert/strict"),n=require("/tmp/native.json"),j=require("/tmp/js.json");a.deepEqual(n,j);a.ok(n.matching.finalScore>n.opposite.finalScore);console.log("Exact score, feedback, pitch and decision equality for all three fixtures")'
