@@ -85,3 +85,12 @@ export const resendOtpLimiter = limitAuthRequests({
 export const passwordResetRequestLimiter = limitAuthRequests({
   scope: "reset-request", windowMs: WINDOW, perAccount: 4, perIp: 1200,
 });
+
+ // Signup uses only the account counter until trusted client IP forwarding is verified.
+const signupAccountLimiter = limitAuthRequests({
+  scope: "signup", windowMs: WINDOW, perAccount: 3, perIp: Number.POSITIVE_INFINITY,
+});
+export function signupLimiter(request: Request, response: Response, next: NextFunction): void {
+  if (process.env.ZABBOT_SIGNUP_RATE_LIMIT_ENABLED !== "true") return next();
+  signupAccountLimiter(request, response, next);
+}
