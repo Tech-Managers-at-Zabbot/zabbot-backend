@@ -1,51 +1,70 @@
-name: SEC-02 temporary lockfile generation
+name: SEC-02 isolated runtime and build verification
 on:
   push:
     branches: [temp/sec-02-proxy-lockfiles]
 permissions:
   contents: read
 jobs:
-  generate:
+  verify:
     runs-on: ubuntu-latest
+    timeout-minutes: 25
+    env:
+      CI: "true"
+      ONNXRUNTIME_NODE_INSTALL: skip
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: c68e5d000b650fb4db392a5e54e2dd27123bc29e
       - uses: actions/setup-node@v4
         with:
           node-version: '20'
-      - name: Generate and verify exact transitive update
-        shell: bash
+      - name: Native build libraries
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends libcairo2-dev libpango1.0-dev libjpeg-dev libgif-dev librsvg2-dev libpixman-1-dev
+      - name: Install and build all projects without migrations
         run: |
           set -euo pipefail
-          for dir in . shared ededun-service lesson-service notification-service payment-service pronunciation-feedback-service user-service waiting-list-service; do
-            (
-              cd "$dir"
-              cp package-lock.json /tmp/sec02-before.json
-              npm update proxy-addr --package-lock-only --ignore-scripts --no-audit --no-fund
-              DIR="$dir" node - <<'NODE'
-          const fs = require('fs');
-          const a=JSON.parse(fs.readFileSync('/tmp/sec02-before.json'));
-          const b=JSON.parse(fs.readFileSync('package-lock.json'));
-          const changes=[];
-          for(const k of new Set([...Object.keys(a.packages),...Object.keys(b.packages)])){
-            if(JSON.stringify(a.packages[k])!==JSON.stringify(b.packages[k])) changes.push(k);
-          }
-          if(b.packages['node_modules/proxy-addr']?.version!=='2.0.8') throw Error('Unexpected target version');
-          console.log('SEC02_DIFF '+JSON.stringify({dir:process.env.DIR,changes,entries:changes.map(k=>[k,b.packages[k]??null])}));
-          NODE
-            )
+          for dir in . config shared ededun-service lesson-service notification-service payment-service pronunciation-feedback-service user-service waiting-list-service; do
+            (cd "$dir" && npm ci --include=dev --onnxruntime-node-install=skip)
+            if [ "$dir" != config ]; then
+              (cd "$dir" && node -e "require('node:assert/strict').equal(require('proxy-addr/package.json').version,'2.0.8')")
+            fi
           done
-          git diff --stat
-          git diff --exit-code -- '**/package.json' package.json
-      - uses: actions/upload-artifact@v4
-        with:
-          name: sec-02-lockfiles
-          path: |
-            package-lock.json
-            shared/package-lock.json
-            ededun-service/package-lock.json
-            lesson-service/package-lock.json
-            notification-service/package-lock.json
-            payment-service/package-lock.json
-            pronunciation-feedback-service/package-lock.json
-            user-service/package-lock.json
-            waiting-list-service/package-lock.json
+          for dir in config shared ededun-service lesson-service notification-service payment-service pronunciation-feedback-service user-service waiting-list-service .; do
+            (cd "$dir" && npm run build)
+          done
+      - name: Verify trusted proxy and actual rate limiter in isolated process
+        run: |
+          cd user-service
+          node -r ts-node/register/transpile-only <<'NODE'
+          const assert = require('node:assert/strict');
+          const express = require('express');
+          const proxy = require('proxy-addr');
+          const {limitAuthRequests}=require('./src/middleware/authRateLimit.middleware');
+          const trust=proxy.compile('loopback');
+          assert.equal(trust('127.0.0.1'),true);
+          assert.equal(trust('::1'),true);
+          assert.equal(trust('::ffff:127.0.0.1'),true);
+          assert.equal(trust('192.0.2.10'),false);
+          assert.equal(trust('2001:db8::1'),false);
+          const req=(remote,forwarded)=>({socket:{remoteAddress:remote},headers:{'x-forwarded-for':forwarded}});
+          assert.equal(proxy(req('127.0.0.1','192.0.2.1, 198.51.100.2'),trust),'198.51.100.2');
+          assert.equal(proxy(req('192.0.2.10','198.51.100.2'),trust),'192.0.2.10');
+          const app=express();
+          app.set('trust proxy','loopback');
+          app.use(express.json());
+          app.post('/test',limitAuthRequests({scope:'sec02-test',windowMs:60000,perAccount:2,perIp:3}),(req,res)=>res.json({ip:req.ip}));
+          const server=app.listen(0,'127.0.0.1',async()=>{
+            try {
+              const url='http://127.0.0.1:'+server.address().port+'/test';
+              const send=(email,ip)=>fetch(url,{method:'POST',headers:{'content-type':'application/json','x-forwarded-for':ip},body:JSON.stringify({email})});
+              let r=await send('a@example.test','192.0.2.1');assert.equal(r.status,200);assert.equal((await r.json()).ip,'192.0.2.1');
+              assert.equal((await send(' A@example.test ','192.0.2.2')).status,200);
+              r=await send('a@example.test','192.0.2.3');assert.equal(r.status,429);assert.ok(r.headers.get('retry-after'));
+              for(let i=0;i<3;i++) assert.equal((await send('b'+i+'@example.test','198.51.100.2')).status,200);
+              assert.equal((await send('c@example.test','198.51.100.2')).status,429);
+              console.log('SEC02_PROXY_RATE_LIMIT_PASS');
+            } catch(e){console.error(e);process.exitCode=1;} finally{server.close();}
+          });
+          NODE
