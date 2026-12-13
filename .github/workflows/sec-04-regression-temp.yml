@@ -41,7 +41,8 @@ jobs:
           assert.equal(typeof require('find-exec'),'function');
           assert.equal(typeof require('play-sound'),'function');
           assert.throws(()=>q.quote([{op:'x\ny'}]), /invalid `op` value/);
-          assert.equal(q.quote([{op:'|'}]),'|');
+          assert.equal(q.quote([{op:'|'}]),'\\|');
+          assert.deepStrictEqual(q.parse(q.quote([{op:'|'}])),['|']);
           NODE
       - name: All seven pronunciation regression suites
         working-directory: pronunciation-feedback-service
