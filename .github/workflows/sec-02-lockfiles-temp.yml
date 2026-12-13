@@ -1,0 +1,51 @@
+name: SEC-02 temporary lockfile generation
+on:
+  push:
+    branches: [temp/sec-02-proxy-lockfiles]
+permissions:
+  contents: read
+jobs:
+  generate:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+      - name: Generate and verify exact transitive update
+        shell: bash
+        run: |
+          set -euo pipefail
+          for dir in . shared ededun-service lesson-service notification-service payment-service pronunciation-feedback-service user-service waiting-list-service; do
+            (
+              cd "$dir"
+              cp package-lock.json /tmp/sec02-before.json
+              npm update proxy-addr --package-lock-only --ignore-scripts --no-audit --no-fund
+              DIR="$dir" node - <<'NODE'
+          const fs = require('fs');
+          const a=JSON.parse(fs.readFileSync('/tmp/sec02-before.json'));
+          const b=JSON.parse(fs.readFileSync('package-lock.json'));
+          const changes=[];
+          for(const k of new Set([...Object.keys(a.packages),...Object.keys(b.packages)])){
+            if(JSON.stringify(a.packages[k])!==JSON.stringify(b.packages[k])) changes.push(k);
+          }
+          if(b.packages['node_modules/proxy-addr']?.version!=='2.0.8') throw Error('Unexpected target version');
+          console.log('SEC02_DIFF '+JSON.stringify({dir:process.env.DIR,changes,entries:changes.map(k=>[k,b.packages[k]??null])}));
+          NODE
+            )
+          done
+          git diff --stat
+          git diff --exit-code -- '**/package.json' package.json
+      - uses: actions/upload-artifact@v4
+        with:
+          name: sec-02-lockfiles
+          path: |
+            package-lock.json
+            shared/package-lock.json
+            ededun-service/package-lock.json
+            lesson-service/package-lock.json
+            notification-service/package-lock.json
+            payment-service/package-lock.json
+            pronunciation-feedback-service/package-lock.json
+            user-service/package-lock.json
+            waiting-list-service/package-lock.json
