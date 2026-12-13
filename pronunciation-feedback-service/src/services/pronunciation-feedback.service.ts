@@ -4,7 +4,7 @@ import { decode } from "node-wav";
 import Ffmpeg from "fluent-ffmpeg";
 import ffmpegPath from "ffmpeg-static";
 import path from "path";
-import * as tf from "@tensorflow/tfjs-node";
+import * as tf from "@tensorflow/tfjs";
 import { WaveFile } from "wavefile";
 import { OpenAI } from "openai";
 import fs from "fs";
