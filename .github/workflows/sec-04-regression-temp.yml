@@ -40,8 +40,8 @@ jobs:
           assert.deepStrictEqual(q.parse(q.quote(['hello world','plain'])),['hello world','plain']);
           assert.equal(typeof require('find-exec'),'function');
           assert.equal(typeof require('play-sound'),'function');
-          const quoted=q.quote([{op:'x\ny'}]);
-          assert(!quoted.includes('\n') || quoted.includes('\\\n') || quoted.includes("'"));
+          assert.throws(()=>q.quote([{op:'x\ny'}]), /invalid `op` value/);
+          assert.equal(q.quote([{op:'|'}]),'|');
           NODE
       - name: All seven pronunciation regression suites
         working-directory: pronunciation-feedback-service
