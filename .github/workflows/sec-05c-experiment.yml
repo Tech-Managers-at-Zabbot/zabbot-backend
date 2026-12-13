@@ -106,3 +106,8 @@ jobs:
           path: |
             pronunciation-feedback-service/package.json
             pronunciation-feedback-service/package-lock.json
+      - name: Export candidate text for exact PR transfer
+        working-directory: pronunciation-feedback-service
+        run: |
+          git hash-object package.json package-lock.json
+          node -e 'for(const p of ["package.json","package-lock.json"]){const s=require("fs").readFileSync(p,"utf8");for(const [i,l] of s.split("\n").entries())console.log("SEC05EXPORT "+p+" "+i+" "+JSON.stringify(l))}'
