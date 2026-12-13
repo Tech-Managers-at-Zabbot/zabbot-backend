@@ -1,0 +1,57 @@
+name: SEC-03 temporary lockfile validation
+on:
+  push:
+    branches: [temp/sec-03-form-data-lockfiles]
+permissions:
+  contents: read
+jobs:
+  validate:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+      - name: Generate and verify isolated lockfiles
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p /tmp/sec03
+          for d in notification-service waiting-list-service; do
+            cp "$d/package-lock.json" "/tmp/sec03/$d.json"
+            (cd "$d"; npm update form-data --package-lock-only --ignore-scripts --no-audit --no-fund)
+          done
+          node <<'NODE'
+          const fs=require('fs'), assert=require('assert');
+          for(const d of ['notification-service','waiting-list-service']){
+            const a=JSON.parse(fs.readFileSync('/tmp/sec03/'+d+'.json')), b=JSON.parse(fs.readFileSync(d+'/package-lock.json'));
+            for(const [k,v] of Object.entries(b.packages)){
+              if(/node_modules\/form-data$/.test(k)){
+                assert.equal(v.version,k.includes('superagent/')?'2.5.7':'4.0.7');
+              }
+            }
+            const keys=new Set([...Object.keys(a.packages),...Object.keys(b.packages)]);
+            for(const k of keys) if(JSON.stringify(a.packages[k])!==JSON.stringify(b.packages[k])) console.log('CHANGE',d,k,JSON.stringify(b.packages[k]));
+            assert.equal(b.packages['node_modules/form-data'].version,'4.0.7');
+            if(d==='notification-service')assert.equal(b.packages['node_modules/superagent/node_modules/form-data'].version,'2.5.7');
+          }
+          NODE
+          git diff --exit-code -- notification-service/package.json waiting-list-service/package.json
+      - uses: actions/upload-artifact@v4
+        with:
+          name: sec03-lockfiles
+          path: |
+            notification-service/package-lock.json
+            waiting-list-service/package-lock.json
+      - name: Clean installs and request compatibility
+        shell: bash
+        run: |
+          set -euo pipefail
+          for d in notification-service waiting-list-service; do
+            (cd "$d"; npm ci --ignore-scripts --no-audit --no-fund; node - <<'NODE'
+          const assert=require('assert'), http=require('http'), axios=require('axios'), FormData=require('form-data');
+          const server=http.createServer((req,res)=>{let body='';req.on('data',c=>body+=c);req.on('end',()=>{res.setHeader('content-type','application/json');res.end(JSON.stringify({body,type:req.headers['content-type']}));});});
+          server.listen(0,'127.0.0.1',async()=>{try{const url='http://127.0.0.1:'+server.address().port;let r=await axios.post(url,{test:'ok'});assert.equal(JSON.parse(r.data.body).test,'ok');const f=new FormData();f.append('test','ok');r=await axios.post(url,f,{headers:f.getHeaders()});assert(r.data.body.includes('ok'));assert(r.data.type.includes(f.getBoundary()));if(process.cwd().endsWith('notification-service')){const sa=require('superagent');const x=await sa.post(url).field('test','ok');assert(x.body.body.includes('ok'));}console.log('request compatibility PASS');}catch(e){console.error(e);process.exitCode=1;}finally{server.close();}});
+          NODE
+            )
+          done
