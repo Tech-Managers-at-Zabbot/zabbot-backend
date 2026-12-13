@@ -1,0 +1,143 @@
+name: SEC-05D backend exact-head validation
+
+on:
+  push:
+    branches: ["temp/sec-05c-tensorflow-compatibility"]
+
+permissions:
+  contents: read
+
+jobs:
+  typecheck:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    env:
+      CI: "true"
+      ONNXRUNTIME_NODE_INSTALL: "skip"
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: 1cf5afa72088985d2dc2613a52670737a8eebbbe
+      - run: test "$(git rev-parse HEAD)" = 1cf5afa72088985d2dc2613a52670737a8eebbbe
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+      - name: Install native canvas build libraries
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends libcairo2-dev libpango1.0-dev libjpeg-dev libgif-dev librsvg2-dev libpixman-1-dev
+      - name: Install build dependencies without migrations
+        shell: bash
+        run: |
+          set -euo pipefail
+          npm ci --include=dev
+          for dir in config shared user-service lesson-service payment-service pronunciation-feedback-service ededun-service notification-service waiting-list-service; do
+            echo "::group::Install $dir"
+            (cd "$dir" && npm ci --include=dev --onnxruntime-node-install=skip)
+            echo "::endgroup::"
+          done
+      - name: Type-check dependency projects
+        shell: bash
+        run: |
+          set -euo pipefail
+          for dir in config shared user-service lesson-service payment-service pronunciation-feedback-service ededun-service notification-service waiting-list-service; do
+            echo "::group::Build $dir"
+            (cd "$dir" && npm run build)
+            echo "::endgroup::"
+          done
+      - name: Verify new user and subscription alert event policy
+        run: npx ts-node shared/admin-alerts/alertPolicy.test.ts
+      - name: Verify admin alert outbox user validation
+        run: npx ts-node shared/admin-alerts/workerUser.test.ts
+      - name: Verified learning streak and achievement milestone regression tests
+        run: npx ts-node shared/achievements/streakProgress.test.ts
+      - name: Subscriber achievement leaderboard policy regression tests
+        run: npx ts-node shared/leaderboard/subscriberEligibility.test.ts
+      - name: My Points v1 server-side award policy regression tests
+        run: npx ts-node shared/leaderboard/pointsAwardPolicy.test.ts
+      - name: Òwe signed speech attestation regression tests
+        run: npx ts-node shared/leaderboard/oweAttestation.test.ts
+      - name: Daily Word signed playback proof regression tests
+        run: npx ts-node shared/leaderboard/dailyGoalPlaybackProof.test.ts
+      - name: Flashcard study proof and anti-replay regression tests
+        run: npx ts-node shared/leaderboard/flashcardStudyProof.test.ts
+      - name: Prospective quiz award and unscored practice regression tests
+        run: npx ts-node shared/leaderboard/quizScoringRules.test.ts
+      - name: Free introductory quiz access policy regression tests
+        run: npx ts-node shared/subscription-gating/quizAccessPolicy.test.ts
+      - name: Current subscription billing retrieval regression tests (mocked database)
+        run: npx ts-node --transpile-only payment-service/test/current-billing-subscription.regression.test.ts
+      - name: Stripe checkout overlap regression tests (mocked gateway)
+        run: npx ts-node --transpile-only payment-service/test/stripe-checkout-overlap.regression.test.ts
+      - name: Recurring plan transition regression tests (mocked Stripe)
+        run: npx ts-node --transpile-only payment-service/test/recurring-plan-change.regression.test.ts
+      - name: Run pure entitlement policy unit tests
+        run: npx ts-node shared/subscription-gating/entitlementDecision.test.ts
+      - name: Run Express endpoint authorization integration tests (mocked database)
+        run: npx ts-node --transpile-only shared/subscription-gating/apiEnforcement.integration.test.ts
+      - name: Journey-progress service and repository regression tests (mocked DB constraint)
+        run: npx ts-node --transpile-only lesson-service/test/user-course-progress.regression.test.ts
+      - name: Daily Word verified-completion achievement regression tests
+        run: npx ts-node lesson-service/src/services/dailyGoalServices/dailyGoalAchievementPolicy.test.ts
+      - name: Daily Word local-date and reuse cutoff regression tests
+        run: npx ts-node --transpile-only lesson-service/test/daily-word-date.regression.test.ts
+      - name: Pàrà evidence-limited transcript scoring regression tests
+        run: npx ts-node --transpile-only pronunciation-feedback-service/test/transcription-scoring.regression.test.ts
+      - name: Pàrà experimental acoustic tone comparison unit tests
+        run: npx ts-node --transpile-only pronunciation-feedback-service/test/acoustic-tone-scoring.regression.test.ts
+      - name: Pàrà Yoruba vowel-diacritic and syllable-tone regression tests
+        run: npx ts-node --transpile-only pronunciation-feedback-service/test/yoruba-tone-analysis.regression.test.ts
+
+      - name: Pàrà Phase 2 pitch guidance and alignment regression tests
+        run: npx ts-node --transpile-only pronunciation-feedback-service/test/para-pitch-feedback.regression.test.ts
+      - name: Pàrà STAGING scoring diagnostics and shadow calibration regression tests
+        run: npx ts-node --transpile-only pronunciation-feedback-service/test/para-scoring-diagnostics.regression.test.ts
+
+      - name: Pàrà STAGING conditional ASR and tone reliability gate regression
+        run: npx ts-node --transpile-only pronunciation-feedback-service/test/para-asr-evidence-gating.regression.test.ts
+
+      - name: Build gateway
+        run: npm run build
+      - name: SEC-07 mocked HTTP security integration
+        run: |
+          cat > sec07-test.cjs <<'EOF'
+          const assert = require('node:assert/strict');
+          const express = require('express');
+          const {signupLimiter} = require('./user-service/src/middleware/authRateLimit.middleware');
+          const {verifySignupTurnstile} = require('./user-service/src/middleware/signupTurnstile.middleware');
+          const realFetch = global.fetch;
+          let calls=0, accepted=0, result={success:true,hostname:'stage.example.com',action:'signup'}, used=new Set();
+          global.fetch=async (url,opts)=>{calls++; assert.equal(url,'https://challenges.cloudflare.com/turnstile/v0/siteverify'); assert.equal(opts.body.get('secret'),'fake-secret'); const token=opts.body.get('response'); if(token==='outage') throw Error('network'); if(token==='http-error') return {ok:false}; if(token==='expired'||used.has(token)) return {ok:true,json:async()=>({success:false,'error-codes':['timeout-or-duplicate']})}; used.add(token); return {ok:true,json:async()=>result};};
+          const app=express(); app.use(express.json()); app.post('/signup',signupLimiter,verifySignupTurnstile,(req,res)=>{assert.equal(req.body.turnstileToken,undefined); accepted++; res.sendStatus(201);});
+          const server=app.listen(0,'127.0.0.1',async()=>{try{
+          const post=async(email,token)=>realFetch('http://127.0.0.1:'+server.address().port+'/signup',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({email,turnstileToken:token})});
+          delete process.env.ZABBOT_SIGNUP_RATE_LIMIT_ENABLED; delete process.env.ZABBOT_TURNSTILE_ENABLED;
+          assert.equal((await post('off@example.com','ignored')).status,201); assert.equal(calls,0);
+          process.env.ZABBOT_SIGNUP_RATE_LIMIT_ENABLED='true';
+          for(const email of ['rate@example.com',' RATE@example.com ','Rate@example.com']) assert.equal((await post(email)).status,201);
+          const limited=await post('rate@example.com'); assert.equal(limited.status,429); assert.ok(Number(limited.headers.get('retry-after'))>0);
+          assert.equal((await post('different@example.com')).status,201);
+          delete process.env.ZABBOT_SIGNUP_RATE_LIMIT_ENABLED; process.env.ZABBOT_TURNSTILE_ENABLED='true';
+          delete process.env.TURNSTILE_SECRET_KEY; assert.equal((await post('a@example.com','valid')).status,503);
+          process.env.TURNSTILE_SECRET_KEY='fake-secret'; process.env.TURNSTILE_ALLOWED_HOSTNAMES='stage.example.com';
+          const before=accepted;
+          for(const token of [undefined,'','x'.repeat(2049),42,'expired']) assert.equal((await post('a@example.com',token)).status,400);
+          result={success:false}; assert.equal((await post('a@example.com','invalid')).status,400);
+          result={success:true,hostname:'other.example.com',action:'signup'}; assert.equal((await post('a@example.com','wrong-host')).status,400);
+          result={success:true,hostname:'stage.example.com',action:'login'}; assert.equal((await post('a@example.com','wrong-action')).status,400);
+          for(const token of ['outage','http-error']) assert.equal((await post('a@example.com',token)).status,503);
+          assert.equal(accepted,before);
+          result={success:true,hostname:'stage.example.com',action:'signup'}; assert.equal((await post('a@example.com','valid')).status,201); assert.equal((await post('a@example.com','valid')).status,400);
+          assert.equal(accepted,before+1);
+          console.log('SEC-07 mocked middleware integration PASS');
+          }catch(e){console.error(e);process.exitCode=1;}finally{server.close();global.fetch=realFetch;}});
+          EOF
+          node -r ts-node/register/transpile-only sec07-test.cjs
+      - name: Verify exact candidate and dependency removal
+        working-directory: pronunciation-feedback-service
+        run: |
+          test "$(git hash-object package.json)" = 7024c146bb89a3a9141993154682775555681bee
+          test "$(git hash-object package-lock.json)" = a8cb5095493290e81a9a792ee793d58d1f5300f9
+          node -e 'const a=require("node:assert/strict"),p=require("./package-lock.json").packages; for(const k of Object.keys(p)) a.ok(!/(^|\/)node_modules\/(tar|@mapbox\/node-pre-gyp|@tensorflow\/tfjs-node)$/.test(k),k); a.equal(p["node_modules/@tensorflow/tfjs"].version,"4.22.0"); const tf=require("@tensorflow/tfjs"); tf.ready().then(()=>{a.equal(tf.getBackend(),"cpu");a.equal(typeof require("onnxruntime-node").InferenceSession.create,"function")}).catch(e=>{console.error(e);process.exitCode=1})'
+      - name: Reference eligibility regression
+        run: npx ts-node --transpile-only pronunciation-feedback-service/test/para-reference-eligibility.regression.test.ts
