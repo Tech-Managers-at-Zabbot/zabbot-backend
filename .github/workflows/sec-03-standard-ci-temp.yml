@@ -17,9 +17,9 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: 46b41fef7cc477b282c3255bf7eb81cae400b225
+          ref: 3f75dd0b11f3881810904d944003170aec28da4a
       - name: Verify exact PR head
-        run: test "$(git rev-parse HEAD)" = "46b41fef7cc477b282c3255bf7eb81cae400b225"
+        run: test "$(git rev-parse HEAD)" = "3f75dd0b11f3881810904d944003170aec28da4a"
       - uses: actions/setup-node@v4
         with:
           node-version: "20"
