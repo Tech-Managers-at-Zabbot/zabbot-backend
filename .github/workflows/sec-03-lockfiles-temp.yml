@@ -10,13 +10,13 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: 46b41fef7cc477b282c3255bf7eb81cae400b225
+          ref: 3f75dd0b11f3881810904d944003170aec28da4a
       - uses: actions/setup-node@v4
         with:
           node-version: '20'
       - name: Verify exact PR commit and lockfile blobs
         run: |
-          test "$(git rev-parse HEAD)" = "46b41fef7cc477b282c3255bf7eb81cae400b225"
+          test "$(git rev-parse HEAD)" = "3f75dd0b11f3881810904d944003170aec28da4a"
           test "$(git hash-object notification-service/package-lock.json)" = "b0e6d05c1310f7755ff20da096748ddb1f09a603"
           test "$(git hash-object waiting-list-service/package-lock.json)" = "9c9a7b24b7ad3b6ee2b6769df3df37b5a27ec3df"
       - name: Clean installs and request compatibility
