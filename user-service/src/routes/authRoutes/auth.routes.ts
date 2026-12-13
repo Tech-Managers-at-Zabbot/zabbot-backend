@@ -7,7 +7,9 @@ import { generalAuthFunction } from "../../../../shared/middleware/authorization
 import Users from "../../../../shared/entities/user-service-entities/users/users.entities";
 import jwt from "jsonwebtoken";
 import { randomUUID, createHash, timingSafeEqual } from "crypto";
-import { loginLimiter, verifyOtpLimiter, resendOtpLimiter, passwordResetRequestLimiter } from "../../middleware/authRateLimit.middleware";
+import { loginLimiter, verifyOtpLimiter, resendOtpLimiter, passwordResetRequestLimiter, signupLimiter } from "../../middleware/authRateLimit.middleware";
+
+import { verifySignupTurnstile } from "../../middleware/signupTurnstile.middleware";
 
 const router = express.Router();
 
@@ -93,6 +95,8 @@ router.post("/logout-session", async (request: Request, response: Response): Pro
 
 router.post(
   "/signup",
+  signupLimiter,
+  verifySignupTurnstile,
   joiValidations.inputValidator(joiValidations.userRegisterSchemaViaEmail),
   emailAuthControllers.userRegistrationController
 );
