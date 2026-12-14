@@ -1,0 +1,48 @@
+name: SEC-06 temporary registry validation
+on:
+  push:
+    branches: [sec-06-cross-spawn-7-1-2]
+    paths: ['.github/workflows/sec-06-temporary.yml']
+permissions:
+  contents: read
+jobs:
+  validate:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Resolve exact package and validate lockfiles
+        shell: bash
+        run: |
+          set -euo pipefail
+          npm view cross-spawn@7.1.2 --registry=https://registry.npmjs.org --json > /tmp/cross-spawn.json
+          node <<'NODE'
+          const fs = require('fs');
+          const m = JSON.parse(fs.readFileSync('/tmp/cross-spawn.json'));
+          if (m.version !== '7.1.2' || !m.dist.integrity || !m.dist.tarball.startsWith('https://registry.npmjs.org/')) throw Error('Unexpected metadata');
+          console.log(JSON.stringify({version:m.version,dist:m.dist,dependencies:m.dependencies,engines:m.engines}));
+          for (const dir of ['.', 'user-service', 'payment-service', 'ededun-service']) {
+            const file = dir + '/package-lock.json';
+            const raw = fs.readFileSync(file,'utf8');
+            const lock = JSON.parse(raw);
+            if (!lock.packages || lock.dependencies) throw Error('Unsupported lock format '+file);
+            let count=0;
+            for (const [key,p] of Object.entries(lock.packages)) {
+              if (!key.endsWith('node_modules/cross-spawn')) continue;
+              if (p.version !== '7.0.6' || JSON.stringify(p.dependencies) !== JSON.stringify(m.dependencies) || JSON.stringify(p.engines) !== JSON.stringify(m.engines)) throw Error('Dependency metadata differs '+file+' '+key);
+              p.version=m.version; p.resolved=m.dist.tarball; p.integrity=m.dist.integrity; count++;
+            }
+            if (!count) throw Error('No matching package '+file);
+            fs.writeFileSync(file,JSON.stringify(lock,null,2)+'\n');
+          }
+          NODE
+          git diff --stat
+          git diff -- package-lock.json user-service/package-lock.json payment-service/package-lock.json ededun-service/package-lock.json
+          for dir in . user-service payment-service ededun-service; do
+            (cd "$dir" && npm ci --ignore-scripts --legacy-peer-deps --no-audit --no-fund && npm ls cross-spawn --all)
+          done
