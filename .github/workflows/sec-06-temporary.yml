@@ -34,7 +34,7 @@ jobs:
             let count=0;
             for (const [key,p] of Object.entries(lock.packages)) {
               if (!key.endsWith('node_modules/cross-spawn')) continue;
-              if (p.version !== '7.0.6' || JSON.stringify(p.dependencies) !== JSON.stringify(m.dependencies) || JSON.stringify(p.engines) !== JSON.stringify(m.engines)) throw Error('Dependency metadata differs '+file+' '+key);
+              if (p.version !== '7.0.6' || !require('node:util').isDeepStrictEqual(p.dependencies, m.dependencies) || !require('node:util').isDeepStrictEqual(p.engines, m.engines)) throw Error('Dependency metadata differs '+file+' '+key);
               p.version=m.version; p.resolved=m.dist.tarball; p.integrity=m.dist.integrity; count++;
             }
             if (!count) throw Error('No matching package '+file);
