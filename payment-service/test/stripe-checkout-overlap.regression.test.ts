@@ -29,7 +29,7 @@ const defaultExport = (value: any) => ({ __esModule: true, default: value });
   if (request.endsWith("/shared/leaderboard/ensureLeaderboardRow")) return {};
   if (request.endsWith("/shared/admin-alerts/outbox")) return {};
   if (request === "../../utilities/index" || request === "../index") return {};
-  if (request.endsWith("/paymentRepositories/payment.repositories")) return defaultExport({getOne: async () => ({noOfSubscriptions: subscriptionCount})});
+  if (request.endsWith("/paymentRepositories/payment.repositories")) return defaultExport({getOne: async () => ({noOfSubscriptions: subscriptionCount,stripeCustomerId:"cus_test"})});
   if (request.endsWith("/shared/utilities")) return {
     errorUtilities: { withServiceErrorHandling: fn => fn, createError: (message, statusCode) => Object.assign(new Error(message), {statusCode}) },
     responseUtilities: { handleServicesResponse: (statusCode, message, data) => ({statusCode, message, data}) },
@@ -93,6 +93,11 @@ test("ended cancellation, terminal statuses and another learner do not block che
 
 test("payment update preserves scheduled prices, dates, tax and cancellation; stale and duplicate events do not write", async()=>{
   billing=true;
+  const load = Module._load;
+  Module._load = function(request,parent,isMain){
+    if(request.endsWith("/config/databases")) return {users_service_db:{transaction:async fn=>fn({}),query:async()=>[{locked:true}]}};
+    return load.apply(this,arguments);
+  };
   try {
     for(const end_behavior of ["release","cancel"]){
       sub.metadata={};sub.schedule="sub_sched_test";
@@ -120,5 +125,5 @@ test("payment update preserves scheduled prices, dates, tax and cancellation; st
       assert.equal(calls.length,0);
       intent={...intent,status:"succeeded"};
     }
-  } finally {billing=false;sub.schedule=null;}
+  } finally {billing=false;sub.schedule=null;Module._load=load;}
 });
