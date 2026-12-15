@@ -156,7 +156,16 @@ const getPlanChangeOptionsController = errorUtilities.withControllerErrorHandlin
   },
 );
 
+const createPaymentMethodUpdateSessionController = errorUtilities.withControllerErrorHandling(
+  async (request: JwtPayload, response: Response) => {
+    const result = await stripeServices.createPaymentMethodUpdateSession(request.user.userId);
+    response.setHeader("Cache-Control", "no-store");
+    return responseUtilities.responseHandler(response, result.message, result.statusCode, result.data);
+  },
+);
+
 export default {
+  createPaymentMethodUpdateSessionController,
   getPlanChangeOptionsController,
   schedulePlanChangeController,
   createCheckoutSessionController,
