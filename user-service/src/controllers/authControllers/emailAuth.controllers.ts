@@ -44,9 +44,8 @@ const verifyUserAccountController = errorUtilities.withControllerErrorHandling(
         StatusCodes.BadRequest,
       );
     }
-    // Accept legacy four-digit codes during the coordinated rollout.
     // A code must still match the stored hash and existing expiry/attempt rules.
-    if (typeof otp !== "string" || !/^(?:[0-9]{4}|[0-9]{6})$/.test(otp)) {
+    if (typeof otp !== "string" || !/^[0-9]{6}$/.test(otp)) {
       throw errorUtilities.createError(
         OtpResponses.INVALID_OTP,
         StatusCodes.BadRequest,
