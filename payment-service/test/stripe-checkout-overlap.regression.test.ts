@@ -42,7 +42,7 @@ const defaultExport = (value: any) => ({ __esModule: true, default: value });
   if (request.endsWith("/config/stripe.config")) return {stripe: {
     subscriptions:{retrieve:async()=>sub,update:async(id,params,opts)=>{calls.push(["subscription",id,params,opts]);Object.assign(sub.metadata,params.metadata);}},
     setupIntents:{retrieve:async()=>intent},
-    paymentMethods:{retrieve:async()=>({customer:"cus_test"})},
+    paymentMethods:{retrieve:async(id)=>({id,customer:"cus_test"})},
     subscriptionSchedules:{retrieve:async()=>schedule,update:async(id,params,opts)=>{calls.push(["schedule",id,params,opts]);return {...schedule,...params};}},
     checkout: {sessions: {create: async params => {calls.push(["stripe", params]); return {id:"cs_test",url:"https://example.invalid"};}}}}};
   if (request.endsWith("/config/config")) return defaultExport({});
