@@ -124,12 +124,16 @@ const createPaymentMethodUpdateSession = errorUtilities.withServiceErrorHandling
       throw errorUtilities.createError("Subscription ownership or eligibility could not be verified.", StatusCodes.Conflict);
     }
     const returnUrl = new URL("/user-settings?tab=payment", config.STRIPE_SUCCESS_URL).toString();
-    const session = await stripe.billingPortal.sessions.create({
+    const session = await stripe.checkout.sessions.create({
+      mode: "setup",
       customer: customerId,
-      return_url: returnUrl,
-      flow_data: {
-        type: "payment_method_update",
-        after_completion: { type: "redirect", redirect: { return_url: returnUrl } },
+      payment_method_types: ["card"],
+      success_url: returnUrl,
+      cancel_url: returnUrl,
+      metadata: {
+        purpose: "recurring_payment_method_update",
+        userId,
+        subscriptionId: subscription.id,
       },
     });
     return responseUtilities.handleServicesResponse(StatusCodes.OK, "Payment method update session created", { sessionUrl: session.url });
@@ -564,6 +568,97 @@ const handleInvoicePaymentSucceeded = errorUtilities.withServiceErrorHandling(
 const handleCheckoutSessionCompleted = errorUtilities.withServiceErrorHandling(
   async (session: any) => {
     console.log("Processing checkout.session.completed:", session.id);
+    if (session.metadata?.purpose === "recurring_payment_method_update") {
+      if (session.mode !== "setup" || session.status !== "complete" ||
+          typeof session.customer !== "string" || typeof session.setup_intent !== "string") {
+        throw errorUtilities.createError("Invalid payment update session.", StatusCodes.Conflict);
+      }
+      const { userId, subscriptionId } = session.metadata;
+      const current = await userSubscriptionRepositories.getCurrentForBilling(userId);
+      if (!current || current.gatewaySubscriptionId !== subscriptionId ||
+          !current.endDate || new Date(current.endDate) <= new Date()) return;
+      const { users_service_db } = await import("../../../../config/databases");
+      return await withRecurringBillingLock(users_service_db, current.id, async () => {
+        const latest = await userSubscriptionRepositories.getCurrentForBilling(userId);
+        if (!latest || latest.gatewaySubscriptionId !== subscriptionId ||
+            !latest.endDate || new Date(latest.endDate) <= new Date()) return;
+        const plan = await subscriptionPlanRepositories.getOne({ id: latest.planId });
+        const user = await usersRepositories.getOne({ id: userId });
+        const ownership = await transactionsRepositories.getOne({
+          userId, paymentGateway: PaymentGateway.STRIPE,
+          gatewaySubscriptionId: subscriptionId, gatewayCustomerId: session.customer,
+          status: { [Op.in]: [TransactionStatus.SUCCESS, TransactionStatus.TRIALING] },
+        });
+        const subscription = await stripe.subscriptions.retrieve(subscriptionId);
+        const customerId = typeof subscription.customer === "string" ? subscription.customer : subscription.customer.id;
+        if (!plan || !isRecurringPlan(plan.planType) || !user || !ownership ||
+            customerId !== session.customer ||
+            (user.stripeCustomerId && user.stripeCustomerId !== customerId) ||
+            !["active", "trialing"].includes(subscription.status)) return;
+        const intent = await stripe.setupIntents.retrieve(session.setup_intent);
+        if (intent.status !== "succeeded" || intent.customer !== customerId ||
+            typeof intent.payment_method !== "string") {
+          throw errorUtilities.createError("Payment method verification failed.", StatusCodes.Conflict);
+        }
+        const method = await stripe.paymentMethods.retrieve(intent.payment_method);
+        if (method.customer !== customerId) {
+          throw errorUtilities.createError("Payment method ownership mismatch.", StatusCodes.Conflict);
+        }
+        const previous = Number(subscription.metadata.zabbotPaymentUpdateCreated || 0);
+        if (previous >= session.created) return;
+        if (subscription.schedule) {
+          const scheduleId = typeof subscription.schedule === "string" ? subscription.schedule : subscription.schedule.id;
+          const schedule = await stripe.subscriptionSchedules.retrieve(scheduleId);
+          const idOf = (value: any): string | undefined => typeof value === "string" ? value : value?.id;
+          if (schedule.status !== "active" || idOf(schedule.subscription) !== subscriptionId ||
+              schedule.metadata?.zabbotRecurringChange !== "v1" ||
+              schedule.metadata?.zabbotScheduleId !== scheduleId || !schedule.current_phase) {
+            throw errorUtilities.createError("Subscription schedule could not be verified.", StatusCodes.Conflict);
+          }
+          const phases = schedule.phases.filter(p => p.end_date > schedule.current_phase!.start_date);
+          // Only reconstruct the standard phases produced by Zabbot's own plan-change service.
+          if (!phases.length || phases.length > 2 || phases[0].start_date !== schedule.current_phase.start_date ||
+              phases.some(p => p.items.length !== 1 || p.items[0].quantity !== 1 ||
+                p.collection_method !== "charge_automatically" || p.discounts?.length ||
+                p.add_invoice_items?.length || p.default_tax_rates?.length ||
+                p.items[0].discounts?.length || p.items[0].tax_rates?.length ||
+                p.application_fee_percent || p.transfer_data || p.on_behalf_of)) {
+            throw errorUtilities.createError("Customized billing schedule requires reconciliation.", StatusCodes.Conflict);
+          }
+          const updated = await stripe.subscriptionSchedules.update(scheduleId, {
+            end_behavior: schedule.end_behavior,
+            proration_behavior: "none",
+            phases: phases.map(p => ({
+              start_date: p.start_date,
+              end_date: p.end_date,
+              items: [{ price: idOf(p.items[0].price)!, quantity: 1 }],
+              collection_method: "charge_automatically",
+              default_payment_method: method.id,
+              proration_behavior: "none",
+              ...(p.trial_end ? { trial_end: p.trial_end } : {}),
+              ...(p.billing_cycle_anchor ? { billing_cycle_anchor: p.billing_cycle_anchor } : {}),
+              ...(p.metadata ? { metadata: p.metadata } : {}),
+              ...(p.automatic_tax ? { automatic_tax: {
+                enabled: p.automatic_tax.enabled,
+                ...(p.automatic_tax.liability ? { liability: {
+                  type: p.automatic_tax.liability.type,
+                  ...(idOf(p.automatic_tax.liability.account) ? { account: idOf(p.automatic_tax.liability.account) } : {}),
+                } } : {}),
+              } } : {}),
+            })),
+          }, { idempotencyKey: "zabbot-schedule-payment-update-" + session.id });
+          if (updated.phases.filter(p => p.end_date > schedule.current_phase!.start_date).some(p => idOf(p.default_payment_method) !== method.id)) {
+            throw new Error("Stripe did not confirm scheduled payment method update.");
+          }
+        }
+        await stripe.subscriptions.update(subscriptionId, {
+          default_payment_method: method.id,
+          proration_behavior: "none",
+          metadata: { zabbotPaymentUpdateCreated: String(session.created) },
+        }, { idempotencyKey: "zabbot-payment-update-" + session.id });
+      });
+    }
+
 
     const transaction = await transactionsRepositories.getOne({
       gatewayTransactionId: session.id,
