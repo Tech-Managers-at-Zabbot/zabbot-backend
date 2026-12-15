@@ -609,12 +609,47 @@ const handleCheckoutSessionCompleted = errorUtilities.withServiceErrorHandling(
         if (subscription.schedule) {
           const scheduleId = typeof subscription.schedule === "string" ? subscription.schedule : subscription.schedule.id;
           const schedule = await stripe.subscriptionSchedules.retrieve(scheduleId);
-          // Fail closed rather than rewriting billing phases with unverified settings.
-          // Scheduled subscriptions require a dedicated, lossless schedule update.
-          if (schedule.status === "active") {
-            throw errorUtilities.createError("Scheduled subscription payment update requires billing reconciliation.", StatusCodes.Conflict);
+          const idOf = (value: any): string | undefined => typeof value === "string" ? value : value?.id;
+          if (schedule.status !== "active" || idOf(schedule.subscription) !== subscriptionId ||
+              schedule.metadata.zabbotRecurringChange !== "v1" ||
+              schedule.metadata.zabbotScheduleId !== scheduleId || !schedule.current_phase) {
+            throw errorUtilities.createError("Subscription schedule could not be verified.", StatusCodes.Conflict);
           }
-          throw errorUtilities.createError("Subscription schedule could not be verified.", StatusCodes.Conflict);
+          const phases = schedule.phases.filter(p => p.end_date > schedule.current_phase!.start_date);
+          // Only reconstruct the standard phases produced by Zabbot's own plan-change service.
+          if (!phases.length || phases.length > 2 || phases[0].start_date !== schedule.current_phase.start_date ||
+              phases.some(p => p.items.length !== 1 || p.items[0].quantity !== 1 ||
+                p.collection_method !== "charge_automatically" || p.discounts?.length ||
+                p.add_invoice_items?.length || p.default_tax_rates?.length ||
+                p.items[0].discounts?.length || p.items[0].tax_rates?.length ||
+                p.application_fee_percent || p.transfer_data || p.on_behalf_of)) {
+            throw errorUtilities.createError("Customized billing schedule requires reconciliation.", StatusCodes.Conflict);
+          }
+          const updated = await stripe.subscriptionSchedules.update(scheduleId, {
+            end_behavior: schedule.end_behavior,
+            proration_behavior: "none",
+            phases: phases.map(p => ({
+              start_date: p.start_date,
+              end_date: p.end_date,
+              items: [{ price: idOf(p.items[0].price)!, quantity: 1 }],
+              collection_method: "charge_automatically",
+              default_payment_method: method.id,
+              proration_behavior: "none",
+              ...(p.trial_end ? { trial_end: p.trial_end } : {}),
+              ...(p.billing_cycle_anchor ? { billing_cycle_anchor: p.billing_cycle_anchor } : {}),
+              ...(p.metadata ? { metadata: p.metadata } : {}),
+              ...(p.automatic_tax ? { automatic_tax: {
+                enabled: p.automatic_tax.enabled,
+                ...(p.automatic_tax.liability ? { liability: {
+                  type: p.automatic_tax.liability.type,
+                  ...(idOf(p.automatic_tax.liability.account) ? { account: idOf(p.automatic_tax.liability.account) } : {}),
+                } } : {}),
+              } } : {}),
+            })),
+          }, { idempotencyKey: "zabbot-schedule-payment-update-" + session.id });
+          if (updated.phases.filter(p => p.end_date > schedule.current_phase!.start_date).some(p => idOf(p.default_payment_method) !== method.id)) {
+            throw new Error("Stripe did not confirm scheduled payment method update.");
+          }
         }
         await stripe.subscriptions.update(subscriptionId, {
           default_payment_method: method.id,
