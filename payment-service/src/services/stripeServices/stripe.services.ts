@@ -606,6 +606,16 @@ const handleCheckoutSessionCompleted = errorUtilities.withServiceErrorHandling(
         }
         const previous = Number(subscription.metadata.zabbotPaymentUpdateCreated || 0);
         if (previous >= session.created) return;
+        if (subscription.schedule) {
+          const scheduleId = typeof subscription.schedule === "string" ? subscription.schedule : subscription.schedule.id;
+          const schedule = await stripe.subscriptionSchedules.retrieve(scheduleId);
+          // Fail closed rather than rewriting billing phases with unverified settings.
+          // Scheduled subscriptions require a dedicated, lossless schedule update.
+          if (schedule.status === "active") {
+            throw errorUtilities.createError("Scheduled subscription payment update requires billing reconciliation.", StatusCodes.Conflict);
+          }
+          throw errorUtilities.createError("Subscription schedule could not be verified.", StatusCodes.Conflict);
+        }
         await stripe.subscriptions.update(subscriptionId, {
           default_payment_method: method.id,
           proration_behavior: "none",
