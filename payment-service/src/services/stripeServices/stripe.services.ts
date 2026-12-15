@@ -99,6 +99,43 @@ const scheduleUserPlanChange = errorUtilities.withServiceErrorHandling(
   },
 );
 
+const createPaymentMethodUpdateSession = errorUtilities.withServiceErrorHandling(
+  async (userId: string) => {
+    const current = await userSubscriptionRepositories.getCurrentForBilling(userId);
+    if (!current || !current.gatewaySubscriptionId?.startsWith("sub_") ||
+        !current.endDate || new Date(current.endDate) <= new Date()) {
+      throw errorUtilities.createError("Eligible recurring subscription not found.", StatusCodes.NotFound);
+    }
+    const plan = await subscriptionPlanRepositories.getOne({ id: current.planId });
+    if (!plan || !isRecurringPlan(plan.planType)) {
+      throw errorUtilities.createError("Eligible recurring subscription not found.", StatusCodes.NotFound);
+    }
+    const subscription = await stripe.subscriptions.retrieve(current.gatewaySubscriptionId);
+    const customerId = typeof subscription.customer === "string" ? subscription.customer : subscription.customer.id;
+    const ownership = await transactionsRepositories.getOne({
+      userId, paymentGateway: PaymentGateway.STRIPE,
+      gatewaySubscriptionId: subscription.id, gatewayCustomerId: customerId,
+      status: { [Op.in]: [TransactionStatus.SUCCESS, TransactionStatus.TRIALING] },
+    });
+    const user = await usersRepositories.getOne({ id: userId });
+    if (!user || !ownership || !customerId.startsWith("cus_") ||
+        (user.stripeCustomerId && user.stripeCustomerId !== customerId) ||
+        !["active", "trialing"].includes(subscription.status)) {
+      throw errorUtilities.createError("Subscription ownership or eligibility could not be verified.", StatusCodes.Conflict);
+    }
+    const returnUrl = new URL("/user-settings?tab=payment", config.STRIPE_SUCCESS_URL).toString();
+    const session = await stripe.billingPortal.sessions.create({
+      customer: customerId,
+      return_url: returnUrl,
+      flow_data: {
+        type: "payment_method_update",
+        after_completion: { type: "redirect", redirect: { return_url: returnUrl } },
+      },
+    });
+    return responseUtilities.handleServicesResponse(StatusCodes.OK, "Payment method update session created", { sessionUrl: session.url });
+  },
+);
+
 const createCheckoutSession = errorUtilities.withServiceErrorHandling(
   async (subscriptionType: string, userId: string, useremail: string) => {
     const plan = await subscriptionPlanRepositories.getOne({
@@ -1051,6 +1088,7 @@ const reactivateUserSubscription = errorUtilities.withServiceErrorHandling(
 );
 
 export default {
+  createPaymentMethodUpdateSession,
   getPlanChangeOptions,
   scheduleUserPlanChange,
   createCheckoutSession,
