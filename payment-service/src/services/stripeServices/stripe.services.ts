@@ -611,8 +611,8 @@ const handleCheckoutSessionCompleted = errorUtilities.withServiceErrorHandling(
           const schedule = await stripe.subscriptionSchedules.retrieve(scheduleId);
           const idOf = (value: any): string | undefined => typeof value === "string" ? value : value?.id;
           if (schedule.status !== "active" || idOf(schedule.subscription) !== subscriptionId ||
-              schedule.metadata.zabbotRecurringChange !== "v1" ||
-              schedule.metadata.zabbotScheduleId !== scheduleId || !schedule.current_phase) {
+              schedule.metadata?.zabbotRecurringChange !== "v1" ||
+              schedule.metadata?.zabbotScheduleId !== scheduleId || !schedule.current_phase) {
             throw errorUtilities.createError("Subscription schedule could not be verified.", StatusCodes.Conflict);
           }
           const phases = schedule.phases.filter(p => p.end_date > schedule.current_phase!.start_date);
