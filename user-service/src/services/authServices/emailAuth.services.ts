@@ -119,7 +119,7 @@ const registerUserService = errorUtilities.withServiceErrorHandling(
     });
 
     if (createUserPayload.role === UserRoles.USER) {
-      const otp = helperFunctions.generateOtp();
+      const otp = helperFunctions.generateOtp(6);
 
       const hashedOtp = await helperFunctions.hashPassword(otp);
 
@@ -287,7 +287,7 @@ const resendVerificationOtpService = errorUtilities.withServiceErrorHandling(
       );
     }
 
-    const otp = helperFunctions.generateOtp();
+    const otp = helperFunctions.generateOtp(6);
 
     const hashedOtp = await helperFunctions.hashPassword(otp);
 
@@ -384,7 +384,7 @@ const loginUserService = errorUtilities.withServiceErrorHandling(
 
       const codeDetails = [unverified_message, user?.email];
 
-      const otp = helperFunctions.generateOtp();
+      const otp = helperFunctions.generateOtp(6);
 
       const hashedOtp = await helperFunctions.hashPassword(otp);
 
