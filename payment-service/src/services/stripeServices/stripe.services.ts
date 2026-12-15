@@ -124,12 +124,16 @@ const createPaymentMethodUpdateSession = errorUtilities.withServiceErrorHandling
       throw errorUtilities.createError("Subscription ownership or eligibility could not be verified.", StatusCodes.Conflict);
     }
     const returnUrl = new URL("/user-settings?tab=payment", config.STRIPE_SUCCESS_URL).toString();
-    const session = await stripe.billingPortal.sessions.create({
+    const session = await stripe.checkout.sessions.create({
+      mode: "setup",
       customer: customerId,
-      return_url: returnUrl,
-      flow_data: {
-        type: "payment_method_update",
-        after_completion: { type: "redirect", redirect: { return_url: returnUrl } },
+      payment_method_types: ["card"],
+      success_url: returnUrl,
+      cancel_url: returnUrl,
+      metadata: {
+        purpose: "recurring_payment_method_update",
+        userId,
+        subscriptionId: subscription.id,
       },
     });
     return responseUtilities.handleServicesResponse(StatusCodes.OK, "Payment method update session created", { sessionUrl: session.url });
@@ -564,6 +568,52 @@ const handleInvoicePaymentSucceeded = errorUtilities.withServiceErrorHandling(
 const handleCheckoutSessionCompleted = errorUtilities.withServiceErrorHandling(
   async (session: any) => {
     console.log("Processing checkout.session.completed:", session.id);
+    if (session.metadata?.purpose === "recurring_payment_method_update") {
+      if (session.mode !== "setup" || session.status !== "complete" ||
+          typeof session.customer !== "string" || typeof session.setup_intent !== "string") {
+        throw errorUtilities.createError("Invalid payment update session.", StatusCodes.Conflict);
+      }
+      const { userId, subscriptionId } = session.metadata;
+      const current = await userSubscriptionRepositories.getCurrentForBilling(userId);
+      if (!current || current.gatewaySubscriptionId !== subscriptionId ||
+          !current.endDate || new Date(current.endDate) <= new Date()) return;
+      const { users_service_db } = await import("../../../../config/databases");
+      return await withRecurringBillingLock(users_service_db, current.id, async () => {
+        const latest = await userSubscriptionRepositories.getCurrentForBilling(userId);
+        if (!latest || latest.gatewaySubscriptionId !== subscriptionId ||
+            !latest.endDate || new Date(latest.endDate) <= new Date()) return;
+        const plan = await subscriptionPlanRepositories.getOne({ id: latest.planId });
+        const user = await usersRepositories.getOne({ id: userId });
+        const ownership = await transactionsRepositories.getOne({
+          userId, paymentGateway: PaymentGateway.STRIPE,
+          gatewaySubscriptionId: subscriptionId, gatewayCustomerId: session.customer,
+          status: { [Op.in]: [TransactionStatus.SUCCESS, TransactionStatus.TRIALING] },
+        });
+        const subscription = await stripe.subscriptions.retrieve(subscriptionId);
+        const customerId = typeof subscription.customer === "string" ? subscription.customer : subscription.customer.id;
+        if (!plan || !isRecurringPlan(plan.planType) || !user || !ownership ||
+            customerId !== session.customer ||
+            (user.stripeCustomerId && user.stripeCustomerId !== customerId) ||
+            !["active", "trialing"].includes(subscription.status)) return;
+        const intent = await stripe.setupIntents.retrieve(session.setup_intent);
+        if (intent.status !== "succeeded" || intent.customer !== customerId ||
+            typeof intent.payment_method !== "string") {
+          throw errorUtilities.createError("Payment method verification failed.", StatusCodes.Conflict);
+        }
+        const method = await stripe.paymentMethods.retrieve(intent.payment_method);
+        if (method.customer !== customerId) {
+          throw errorUtilities.createError("Payment method ownership mismatch.", StatusCodes.Conflict);
+        }
+        const previous = Number(subscription.metadata.zabbotPaymentUpdateCreated || 0);
+        if (previous >= session.created) return;
+        await stripe.subscriptions.update(subscriptionId, {
+          default_payment_method: method.id,
+          proration_behavior: "none",
+          metadata: { zabbotPaymentUpdateCreated: String(session.created) },
+        }, { idempotencyKey: "zabbot-payment-update-" + session.id });
+      });
+    }
+
 
     const transaction = await transactionsRepositories.getOne({
       gatewayTransactionId: session.id,
