@@ -19,6 +19,8 @@ import userRepositories from "../../repositories/userRepositories/users.reposito
 import otpRepositories from "../../repositories/otpRepositories/otp.repositories";
 import config from "../../../../config/config";
 import Users from "../../../../shared/entities/user-service-entities/users/users.entities";
+import Otp from "../../../../shared/entities/user-service-entities/otp/otp.entities";
+import { Op } from "sequelize";
 import { createHash, randomUUID } from "crypto";
 import {
   UserAttributes,
@@ -172,94 +174,45 @@ const registerUserService = errorUtilities.withServiceErrorHandling(
 );
 
 const verifyUserAccountService = errorUtilities.withServiceErrorHandling(
-  async (email, otp: string) => {
-    const user = await userRepositories.getOne({ email }, [
-      "id",
-      "email",
-      "role",
-      "isVerified",
-    ]);
-
-    if (!user) {
-      throw errorUtilities.createError(
-        GeneralResponses.USER_NOT_FOUND,
-        StatusCodes.NotFound,
-      );
-    }
-
-    if (user.isVerified) {
-      throw errorUtilities.createError(
-        GeneralResponses.ALREADY_VERIFIED_ACCOUNT,
-        StatusCodes.BadRequest,
-      );
-    }
-
-    const otpData: OtpAttributes | any = await otpRepositories.getLatestOtp(
-      {
-        userId: user.id,
-        isUsed: false,
-        notificationType: OtpNotificationType.EMAIL,
-      },
-      ["id", "otp", "expiresAt", "isUsed", "attempts"],
-    );
-
-    if (!otpData) {
-      throw errorUtilities.createError(
-        OtpResponses.INVALID_OTP,
-        StatusCodes.NotFound,
-      );
-    }
-    if (otpData.attempts >= 4) {
-      throw errorUtilities.createError(
-        OtpResponses.OTP_EXCEEDED_ATTEMPTS,
-        StatusCodes.Forbidden,
-      );
-    }
-    const isOtpValid = await helperFunctions.comparePasswords(otp, otpData.otp);
-
-    if (!isOtpValid) {
-      await otpRepositories.updateOne(
-        { id: otpData.id },
-        { attempts: otpData.attempts + 1 },
-      );
-      throw errorUtilities.createError(
-        OtpResponses.INVALID_OTP,
-        StatusCodes.Unauthorized,
-      );
-    }
-
-    if (otpData.expiresAt < new Date()) {
-      await otpRepositories.updateOne({ id: otpData.id }, { isUsed: true });
-      throw errorUtilities.createError(
-        OtpResponses.OTP_EXPIRED,
-        StatusCodes.Unauthorized,
-      );
-    }
-
-    await otpRepositories.updateOne(
-      { id: otpData.id },
-      { isUsed: true, verifiedAt: new Date() },
-    );
-
-    const userId = user.id;
-
-    await userRepositories.updateOne(
-      {
-        id: userId,
-      },
-      {
-        isVerified: true,
-        verifiedAt: new Date(),
-      },
-    );
-
-    await queueAdminAlert("registration", userId);
-
-    return responseUtilities.handleServicesResponse(
-      StatusCodes.OK,
-      GeneralResponses.SUCCESSFUL_VERIFICATION,
-      { email: user.email, role: user.role },
-    );
+  async (email: string, otp: string) => {
+    const sequelize = Users.sequelize;
+    if (!sequelize) throw new Error("Database unavailable");
+    const result = await sequelize.transaction(async (transaction) => {
+      const user = await Users.findOne({ where: { email }, transaction, lock: transaction.LOCK.UPDATE });
+      if (!user) throw errorUtilities.createError(GeneralResponses.USER_NOT_FOUND, StatusCodes.NotFound);
+      if (!user.isActive || user.isBlocked) throw errorUtilities.createError(GeneralResponses.BLOCKED_ACCOUNT, StatusCodes.Forbidden);
+      if (user.isVerified) throw errorUtilities.createError(GeneralResponses.ALREADY_VERIFIED_ACCOUNT, StatusCodes.BadRequest);
+      const otpData = await Otp.findOne({
+        where: { userId: user.id, isUsed: false, notificationType: OtpNotificationType.EMAIL },
+        order: [["createdAt", "DESC"]], transaction, lock: transaction.LOCK.UPDATE,
+      });
+      if (!otpData) throw errorUtilities.createError(OtpResponses.INVALID_OTP, StatusCodes.NotFound);
+      if (otpData.attempts >= 4) throw errorUtilities.createError(OtpResponses.OTP_EXCEEDED_ATTEMPTS, StatusCodes.Forbidden);
+      if (!(await helperFunctions.comparePasswords(otp, otpData.otp))) {
+        await otpData.update({ attempts: otpData.attempts + 1 }, { transaction });
+        return { error: OtpResponses.INVALID_OTP };
+      }
+      if (otpData.expiresAt < new Date()) {
+        await otpData.update({ isUsed: true }, { transaction });
+        return { error: OtpResponses.OTP_EXPIRED };
+      }
+      const now = new Date();
+      const [consumed] = await Otp.update({ isUsed: true, verifiedAt: now }, {
+        where: { id: otpData.id, isUsed: false, expiresAt: { [Op.gt]: now }, attempts: { [Op.lt]: 4 } }, transaction,
+      });
+      if (consumed !== 1) throw errorUtilities.createError(OtpResponses.INVALID_OTP, StatusCodes.Unauthorized);
+      const claims = { userId: user.id, email: user.email, role: user.role };
+      const token = helperFunctions.generateToken({ data: claims, expires: "2h" });
+      const refreshToken = helperFunctions.generateToken({ data: { ...claims, stayLoggedIn: false, jti: randomUUID() }, expires: "30d" });
+      await user.update({ isVerified: true, verifiedAt: now, refreshToken }, { transaction });
+      const details = await usersRepositories.extractUserDetails(user);
+      details.languageId = config.YORUBA_LANGUAGE_ID!;
+      return { session: { email: user.email, role: user.role, token, refreshToken, user: details }, userId: user.id };
+    });
+    if (result.error) throw errorUtilities.createError(result.error, StatusCodes.Unauthorized);
+    if (!result.session || !result.userId) throw new Error("Verification session unavailable");
+    await queueAdminAlert("registration", result.userId);
+    return responseUtilities.handleServicesResponse(StatusCodes.OK, GeneralResponses.SUCCESSFUL_VERIFICATION, result.session);
   },
 );
 
