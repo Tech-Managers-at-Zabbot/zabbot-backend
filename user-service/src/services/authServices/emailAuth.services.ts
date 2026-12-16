@@ -180,7 +180,9 @@ const verifyUserAccountService = errorUtilities.withServiceErrorHandling(
     const result = await sequelize.transaction(async (transaction) => {
       const user = await Users.findOne({ where: { email }, transaction, lock: transaction.LOCK.UPDATE });
       if (!user) throw errorUtilities.createError(GeneralResponses.USER_NOT_FOUND, StatusCodes.NotFound);
-      if (!user.isActive || user.isBlocked) throw errorUtilities.createError(GeneralResponses.BLOCKED_ACCOUNT, StatusCodes.Forbidden);
+      if (!user.isActive) throw errorUtilities.createError(GeneralResponses.INACTIVE_ACCOUNT, StatusCodes.Forbidden);
+      if (user.isBlocked) throw errorUtilities.createError(GeneralResponses.BLOCKED_ACCOUNT, StatusCodes.Forbidden);
+      if (user.registerMethod !== RegisterMethods.EMAIL || user.role !== UserRoles.USER) throw errorUtilities.createError(GeneralResponses.INVALID_CREDENTIALS, StatusCodes.Forbidden);
       if (user.isVerified) throw errorUtilities.createError(GeneralResponses.ALREADY_VERIFIED_ACCOUNT, StatusCodes.BadRequest);
       const otpData = await Otp.findOne({
         where: { userId: user.id, isUsed: false, notificationType: OtpNotificationType.EMAIL },
@@ -205,14 +207,14 @@ const verifyUserAccountService = errorUtilities.withServiceErrorHandling(
       const token = helperFunctions.generateToken({ data: claims, expires: "2h" });
       const refreshToken = helperFunctions.generateToken({ data: { ...claims, stayLoggedIn: false, jti: randomUUID() }, expires: "30d" });
       await user.update({ isVerified: true, verifiedAt: now, refreshToken }, { transaction });
-      const details = await usersRepositories.extractUserDetails(user);
+      const details: Record<string, any> = await usersRepositories.extractUserDetails(user);
       details.languageId = config.YORUBA_LANGUAGE_ID!;
       return { session: { email: user.email, role: user.role, token, refreshToken, user: details }, userId: user.id };
     });
     if (result.error) throw errorUtilities.createError(result.error, StatusCodes.Unauthorized);
     if (!result.session || !result.userId) throw new Error("Verification session unavailable");
     await queueAdminAlert("registration", result.userId);
-    return responseUtilities.handleServicesResponse(StatusCodes.OK, GeneralResponses.SUCCESSFUL_VERIFICATION, result.session);
+    return responseUtilities.handleServicesResponse(StatusCodes.OK, "Account verified successfully. Welcome to Zabbot", result.session);
   },
 );
 
