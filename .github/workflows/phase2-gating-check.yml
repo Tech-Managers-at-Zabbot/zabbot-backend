@@ -104,3 +104,5 @@ jobs:
         run: npx ts-node --transpile-only user-service/src/middleware/googleRegistrationProof.test.ts
       - name: Email registration verification transaction regression guards
         run: npx ts-node --transpile-only user-service/src/services/authServices/emailVerification.regression.test.ts
+      - name: Login Turnstile action binding and enforcement tests
+        run: npx ts-node --transpile-only user-service/src/middleware/loginTurnstile.test.ts
