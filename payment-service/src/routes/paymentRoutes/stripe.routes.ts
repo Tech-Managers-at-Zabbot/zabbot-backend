@@ -36,4 +36,10 @@ router.post(
   stripeControllers.reactivateSubscriptionController
 );
 
+router.post(
+  "/payment-method-update-session",
+  generalAuthFunction,
+  stripeControllers.createPaymentMethodUpdateSessionController
+);
+
 export default router;
