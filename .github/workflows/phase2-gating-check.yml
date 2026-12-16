@@ -102,3 +102,5 @@ jobs:
         run: npx ts-node --transpile-only pronunciation-feedback-service/test/para-asr-evidence-gating.regression.test.ts
       - name: Google registration proof binding and replay regression tests
         run: npx ts-node --transpile-only user-service/src/middleware/googleRegistrationProof.test.ts
+      - name: Email registration verification transaction regression guards
+        run: npx ts-node --transpile-only user-service/src/services/authServices/emailVerification.regression.test.ts
