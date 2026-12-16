@@ -743,6 +743,22 @@ const handleCheckoutSessionCompleted = errorUtilities.withServiceErrorHandling(
       const stripeSubscription = await stripe.subscriptions.retrieve(
         session.subscription as string,
       );
+      // Bind the customer only to the user owning this server-created checkout.
+      // A conditional SQL update prevents concurrent events from overwriting a binding.
+      const verifiedCustomerId = typeof stripeSubscription.customer === "string"
+        ? stripeSubscription.customer : stripeSubscription.customer.id;
+      if (session.status === "complete" &&
+          ["active", "trialing"].includes(stripeSubscription.status) &&
+          session.metadata?.userId === transaction.userId &&
+          typeof session.customer === "string" &&
+          session.customer === verifiedCustomerId &&
+          verifiedCustomerId.startsWith("cus_") &&
+          (!transaction.gatewayCustomerId || transaction.gatewayCustomerId === verifiedCustomerId)) {
+        await usersRepositories.updateMany(
+          { id: transaction.userId, stripeCustomerId: { [Op.is]: null } },
+          { stripeCustomerId: verifiedCustomerId },
+        );
+      }
       const isTrialing = stripeSubscription.status === "trialing";
       // Stripe moved current_period_end/start to the subscription item level.
       const currentPeriodEnd =
