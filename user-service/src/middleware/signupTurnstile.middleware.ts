@@ -1,10 +1,14 @@
 import { Request, Response, NextFunction } from "express";
 
 export async function verifySignupTurnstile(request: Request, response: Response, next: NextFunction): Promise<void> {
+  return verifyRegistrationTurnstile(request, response, next, process.env.ZABBOT_TURNSTILE_ENABLED === "true");
+}
+
+export async function verifyRegistrationTurnstile(request: Request, response: Response, next: NextFunction, enabled: boolean): Promise<void> {
   const token = request.body?.turnstileToken;
   // Never forward the challenge credential to validation, persistence or logs.
   if (request.body && typeof request.body === "object") delete request.body.turnstileToken;
-  if (process.env.ZABBOT_TURNSTILE_ENABLED !== "true") return next();
+  if (!enabled) return next();
   response.setHeader("Cache-Control", "no-store");
   const reject = () => { response.status(400).json({ message: "Please complete the security verification again." }); };
   const unavailable = () => { response.status(503).json({ message: "Security verification is temporarily unavailable. Please try again." }); };

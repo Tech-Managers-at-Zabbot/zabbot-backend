@@ -9,7 +9,8 @@ import jwt from "jsonwebtoken";
 import { randomUUID, createHash, timingSafeEqual } from "crypto";
 import { loginLimiter, verifyOtpLimiter, resendOtpLimiter, passwordResetRequestLimiter, signupLimiter } from "../../middleware/authRateLimit.middleware";
 
-import { verifySignupTurnstile } from "../../middleware/signupTurnstile.middleware";
+import { googleRegistrationProtectionEnabled, issueGoogleRegistrationProof, consumeGoogleRegistrationProof, rejectGoogleRegistration } from "../../middleware/googleRegistrationProof.middleware";
+import { verifyRegistrationTurnstile, verifySignupTurnstile } from "../../middleware/signupTurnstile.middleware";
 
 const router = express.Router();
 
@@ -196,9 +197,23 @@ router.post("/google/exchange", async (request: Request, response: Response): Pr
 });
 
 // Google Registration Route
+// A top-level form POST keeps the challenge out of URLs and sets a first-party cookie.
+router.post("/google/register", (request: Request, response: Response, next: NextFunction) => {
+  if (!googleRegistrationProtectionEnabled()) {
+    const target = new URL(request.originalUrl.split("?")[0], "https://placeholder.invalid");
+    target.searchParams.set("timezone", typeof request.body?.timezone === "string" ? request.body.timezone.slice(0, 100) : "UTC");
+    return response.redirect(303, target.pathname + target.search);
+  }
+  void verifyRegistrationTurnstile(request, response, () => {
+    const state = issueGoogleRegistrationProof(request, response);
+    if (!state) return rejectGoogleRegistration(response);
+    passport.authenticate("google-register", { scope: ["profile", "email"], session: false, state })(request, response, next);
+  }, true);
+});
 router.get(
   "/google/register",
   (request: Request, response: Response, next: NextFunction) => {
+    if (googleRegistrationProtectionEnabled()) return rejectGoogleRegistration(response);
     const timezone = `${request.query.timezone}`;
     passport.authenticate("google-register", {
       scope: ["profile", "email"],
@@ -226,6 +241,7 @@ router.get(
 // Google Registration Callback
 router.get(
   "/google/register/callback",
+  consumeGoogleRegistrationProof,
   (request: Request, response: Response, next: NextFunction) => {
     passport.authenticate("google-register", {
       session: false,
