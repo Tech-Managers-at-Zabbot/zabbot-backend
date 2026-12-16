@@ -10,7 +10,7 @@ import { randomUUID, createHash, timingSafeEqual } from "crypto";
 import { loginLimiter, verifyOtpLimiter, resendOtpLimiter, passwordResetRequestLimiter, signupLimiter } from "../../middleware/authRateLimit.middleware";
 
 import { googleRegistrationProtectionEnabled, issueGoogleRegistrationProof, consumeGoogleRegistrationProof, rejectGoogleRegistration } from "../../middleware/googleRegistrationProof.middleware";
-import { verifyRegistrationTurnstile, verifySignupTurnstile } from "../../middleware/signupTurnstile.middleware";
+import { verifyRegistrationTurnstile, verifySignupTurnstile, verifyLoginTurnstile } from "../../middleware/signupTurnstile.middleware";
 
 const router = express.Router();
 
@@ -110,6 +110,7 @@ router.post(
 router.post(
   "/login",
   loginLimiter,
+  verifyLoginTurnstile,
   joiValidations.inputValidator(joiValidations.loginUserSchema),
   emailAuthControllers.userLoginController
 );
