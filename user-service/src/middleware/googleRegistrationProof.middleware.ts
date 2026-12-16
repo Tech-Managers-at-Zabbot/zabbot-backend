@@ -2,6 +2,7 @@ import { randomBytes, createHash } from "crypto";
 import { Request, Response, NextFunction } from "express";
 import config from "../../../config/config";
 
+// In-memory proof store matches the current single user-service process. Restart or replica mismatch fails closed.
 const TTL = 10 * 60 * 1000;
 const MAX_PENDING = 5000;
 const COOKIE = "__Host-zabbot-google-registration";
