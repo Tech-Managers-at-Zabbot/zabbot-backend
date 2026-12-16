@@ -189,7 +189,7 @@ const verifyUserAccountService = errorUtilities.withServiceErrorHandling(
         order: [["createdAt", "DESC"]], transaction, lock: transaction.LOCK.UPDATE,
       });
       if (!otpData) throw errorUtilities.createError(OtpResponses.INVALID_OTP, StatusCodes.NotFound);
-      if (otpData.attempts >= 4) throw errorUtilities.createError(OtpResponses.OTP_EXCEEDED_ATTEMPTS, StatusCodes.Forbidden);
+      if (typeof otpData.attempts !== "number" || otpData.attempts >= 4) throw errorUtilities.createError(OtpResponses.OTP_EXCEEDED_ATTEMPTS, StatusCodes.Forbidden);
       if (!(await helperFunctions.comparePasswords(otp, otpData.otp))) {
         await otpData.update({ attempts: otpData.attempts + 1 }, { transaction });
         return { error: OtpResponses.INVALID_OTP };
