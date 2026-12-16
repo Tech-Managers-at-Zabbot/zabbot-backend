@@ -1,3 +1,4 @@
+import { googleRegistrationProtectionEnabled } from "../../middleware/googleRegistrationProof.middleware";
 import { Profile, VerifyCallback } from "passport-google-oauth20";
 import usersRepositories from "../../repositories/userRepositories/users.repositories";
 import { v4 } from "uuid";
@@ -26,6 +27,10 @@ const googleOAuthRegister = async (
   done: VerifyCallback,
 ) => {
   try {
+    const verifiedTimezone = request.res?.locals.googleRegistrationTimezone;
+    if (googleRegistrationProtectionEnabled() && typeof verifiedTimezone !== "string") {
+      return done(new Error("google_security_verification_failed"));
+    }
     let user = await usersRepositories.getOne(
       { email: profile.emails?.[0].value },
       ["id", "email"],
@@ -52,7 +57,7 @@ const googleOAuthRegister = async (
       googleRefreshToken: refreshToken,
       registerMethod: RegisterMethods.GOOGLE,
       timeZone:
-        request?.query?.state ||
+        verifiedTimezone || request?.query?.state ||
         Intl.DateTimeFormat().resolvedOptions().timeZone,
     };
 
