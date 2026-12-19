@@ -13,6 +13,9 @@ import {
 } from "../../../../shared/utilities";
 import { helperFunctions, endpointCallsUtilities } from "../../utilities/index";
 import config from "../../../../config/config";
+import Users from "../../../../shared/entities/user-service-entities/users/users.entities";
+import { Op } from "sequelize";
+import { passwordSessionVersion } from "../../../../shared/middleware/passwordSessionVersion";
 import userRepositories from "../../repositories/userRepositories/users.repositories";
 import {
   UserRoles,
@@ -70,6 +73,7 @@ const googleOAuthRegister = async (
         userId: newUser.id,
         email: newUser.email,
         role: newUser.role,
+        passwordVersion: passwordSessionVersion(newUser.lastPasswordChangeAt),
       },
       expires: "2h",
     };
@@ -79,6 +83,7 @@ const googleOAuthRegister = async (
         userId: newUser.id,
         email: newUser.email,
         role: newUser.role,
+        passwordVersion: passwordSessionVersion(newUser.lastPasswordChangeAt),
       },
       expires: "30d",
     };
@@ -86,14 +91,11 @@ const googleOAuthRegister = async (
     const appAccessToken = helperFunctions.generateToken(accessTokenData);
     const appRefreshToken = helperFunctions.generateToken(refreshTokenData);
 
-    await userRepositories.updateOne(
-      {
-        id: newUser.id,
-      },
-      {
-        refreshToken: appRefreshToken,
-      },
+    const [stored] = await Users.update(
+      { refreshToken: appRefreshToken },
+      { where: { id: newUser.id, lastPasswordChangeAt: newUser.lastPasswordChangeAt ?? { [Op.is]: null } }, logging: false },
     );
+    if (stored !== 1) return done(new Error("registration_failed"));
 
     const userDetails: any =
       await usersRepositories.extractUserDetails(newUser);
@@ -123,6 +125,7 @@ const googleOAuthRegister = async (
 
     done(null, {
       token: appAccessToken,
+      refreshToken: appRefreshToken,
       user: userDetails,
       authType: "registration",
     });
@@ -171,6 +174,7 @@ const googleOAuthLogin = async (
         userId: newUser.id,
         email: newUser.email,
         role: newUser.role,
+        passwordVersion: passwordSessionVersion(newUser.lastPasswordChangeAt),
       },
       expires: "2h",
     };
@@ -180,6 +184,7 @@ const googleOAuthLogin = async (
         userId: newUser.id,
         email: newUser.email,
         role: newUser.role,
+        passwordVersion: passwordSessionVersion(newUser.lastPasswordChangeAt),
       },
       expires: "30d",
     };
@@ -187,24 +192,23 @@ const googleOAuthLogin = async (
     const appAccessToken = helperFunctions.generateToken(accessTokenData);
     const appRefreshToken = helperFunctions.generateToken(refreshTokenData);
 
-    await usersRepositories.updateOne(
-      { email: user.email },
+    const [stored] = await Users.update(
       {
         googleAccessToken: accessToken,
         googleRefreshToken: refreshToken,
         refreshToken: appRefreshToken,
-        timeZone:
-          request?.query?.state ||
-          Intl.DateTimeFormat().resolvedOptions().timeZone,
+        timeZone: String(request?.query?.state || Intl.DateTimeFormat().resolvedOptions().timeZone),
       },
+      { where: { id: newUser.id, lastPasswordChangeAt: newUser.lastPasswordChangeAt ?? { [Op.is]: null } }, logging: false },
     );
+    if (stored !== 1) return done(new Error("login_failed"));
 
     const userDetails: any =
       await usersRepositories.extractUserDetails(newUser);
 
     userDetails.languageId = config.YORUBA_LANGUAGE_ID!;
 
-    done(null, { token: appAccessToken, user: userDetails, authType: "login" });
+    done(null, { token: appAccessToken, refreshToken: appRefreshToken, user: userDetails, authType: "login" });
   } catch (err) {
     return done(new Error("login_failed"));
   }
