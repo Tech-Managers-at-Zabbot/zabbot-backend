@@ -21,7 +21,9 @@ import config from "../../../../config/config";
 import Users from "../../../../shared/entities/user-service-entities/users/users.entities";
 import Otp from "../../../../shared/entities/user-service-entities/otp/otp.entities";
 import { Op } from "sequelize";
-import { createHash, randomUUID } from "crypto";
+import { randomUUID } from "crypto";
+import { passwordSessionVersion } from "../../../../shared/middleware/passwordSessionVersion";
+import { createPasswordResetToken, getPasswordResetUserId, passwordResetDigest, schedulePasswordRecovery, PASSWORD_RESET_MESSAGE, INVALID_RESET_LINK } from "./passwordResetSecurity";
 import {
   UserAttributes,
   UserRoles,
@@ -203,7 +205,7 @@ const verifyUserAccountService = errorUtilities.withServiceErrorHandling(
         where: { id: otpData.id, isUsed: false, expiresAt: { [Op.gt]: now }, attempts: { [Op.lt]: 4 } }, transaction,
       });
       if (consumed !== 1) throw errorUtilities.createError(OtpResponses.INVALID_OTP, StatusCodes.Unauthorized);
-      const claims = { userId: user.id, email: user.email, role: user.role };
+      const claims = { userId: user.id, email: user.email, role: user.role, passwordVersion: passwordSessionVersion(user.lastPasswordChangeAt) };
       const token = helperFunctions.generateToken({ data: claims, expires: "2h" });
       const refreshToken = helperFunctions.generateToken({ data: { ...claims, stayLoggedIn: false, jti: randomUUID() }, expires: "30d" });
       await user.update({ isVerified: true, verifiedAt: now, refreshToken }, { transaction });
@@ -394,6 +396,7 @@ const loginUserService = errorUtilities.withServiceErrorHandling(
         userId: user.id,
         email: user.email,
         role: user.role,
+        passwordVersion: passwordSessionVersion(user.lastPasswordChangeAt),
       },
       expires: "2h",
     };
@@ -403,6 +406,7 @@ const loginUserService = errorUtilities.withServiceErrorHandling(
         userId: user.id,
         email: user.email,
         role: user.role,
+        passwordVersion: passwordSessionVersion(user.lastPasswordChangeAt),
         stayLoggedIn: Boolean(stayLoggedIn),
       },
       expires: "60d",
@@ -411,15 +415,14 @@ const loginUserService = errorUtilities.withServiceErrorHandling(
     const accessToken = helperFunctions.generateToken(accessTokenData);
     const refreshToken = helperFunctions.generateToken(refreshTokenData);
 
-    await userRepositories.updateOne(
-      {
-        id: user.id,
-      },
-      {
-        refreshToken,
-        timeZone,
-      },
+    // Do not restore a session using a password verified before a concurrent reset.
+    const [sessionStored] = await Users.update(
+      { refreshToken, timeZone },
+      { where: { id: user.id, password: user.password, isVerified: true, isActive: true, isBlocked: false }, logging: false },
     );
+    if (sessionStored !== 1) {
+      throw errorUtilities.createError(GeneralResponses.INVALID_CREDENTIALS, StatusCodes.Unauthorized);
+    }
 
     let userSub;
     try {
@@ -452,114 +455,31 @@ const loginUserService = errorUtilities.withServiceErrorHandling(
 
 const passwordResetRequestService = errorUtilities.withServiceErrorHandling(
   async (email: string) => {
-    const user = await usersRepositories.getOne({ email: email }, [
-      "id",
-      "email",
-      "role",
-      "isVerified",
-      "firstName",
-      "isActive",
-      "isBlocked",
-    ]);
-    if (!user) {
-      throw errorUtilities.createError(
-        GeneralResponses.USER_NOT_FOUND,
-        StatusCodes.NotFound,
+    // The public response does not await or depend on account lookup, token
+    // issuance, persistence, or downstream delivery.
+    schedulePasswordRecovery(async () => {
+      const user = await Users.findOne({
+        where: { email, isVerified: true, isActive: true, isBlocked: false },
+        attributes: ["id", "email", "firstName", "lastPasswordChangeAt"],
+        raw: true, logging: false,
+      });
+      if (!user) return;
+      const token = createPasswordResetToken(user.id, config.APP_JWT_SECRET || "");
+      const [stored] = await Users.update(
+        { accessToken: passwordResetDigest(token) },
+        { where: { id: user.id, isVerified: true, isActive: true, isBlocked: false,
+          lastPasswordChangeAt: user.lastPasswordChangeAt ?? { [Op.is]: null } }, logging: false },
       );
-    }
-    if (!user.isVerified) {
-      throw errorUtilities.createError(
-        GeneralResponses.UNVERIFIED_ACCOUNT,
-        StatusCodes.Forbidden,
-      );
-    }
-    if (!user.isActive) {
-      throw errorUtilities.createError(
-        GeneralResponses.INACTIVE_ACCOUNT,
-        StatusCodes.Forbidden,
-      );
-    }
-
-    if (user.isBlocked) {
-      throw errorUtilities.createError(
-        GeneralResponses.BLOCKED_ACCOUNT,
-        StatusCodes.Forbidden,
-      );
-    }
-    const tokenData = {
-      data: {
-        userId: user.id,
-        email: user.email,
-        role: user.role,
-        purpose: "password-reset",
-        jti: randomUUID(),
-      },
-      expires: "10min",
-    };
-    const token = helperFunctions.generateToken(tokenData);
-
-    // Retain only a digest, not the emailed bearer token. The existing
-    // accessToken column also stores short-lived Google exchange codes; each
-    // flow uses its own prefix/format and issuance replaces prior pending codes.
-    const resetDigest = createHash("sha256").update(token).digest("hex");
-    const [stored] = await Users.update(
-      { accessToken: `reset:${resetDigest}` },
-      { where: { id: user.id } },
-    );
-    if (stored !== 1) {
-      throw errorUtilities.createError(
-        GeneralResponses.FAILED_PASSWORD_RESET,
-        StatusCodes.InternalServerError,
-      );
-    }
-
-    const emailData = {
-      email: user.email,
-      resetUrl: `${config.PASSWORD_RESET_URL!}?token=${token}`,
-      firstName: user.firstName,
-    };
-    try {
+      if (stored !== 1) return;
+      const resetUrl = new URL(config.PASSWORD_RESET_URL!);
+      resetUrl.searchParams.set("token", token);
       await axios.post(
         `${config.NOTIFICATION_SERVICE_ROUTE}/auth-notification/reset-password-link`,
-        emailData,
-        {
-          timeout: 100000,
-          headers: {
-            "Content-Type": "application/json",
-          },
-        },
+        { email: user.email, resetUrl: resetUrl.toString(), firstName: user.firstName },
+        { timeout: 10000 },
       );
-
-      // if (sendLink.status !== 200) {
-      //     // const errorMessage = sendLink.status === 403
-      //     //     ? "User is not authorized for beta testing"
-      //     //     : sendLink.data.message || "Beta tester check failed";
-      //     throw errorUtilities.createError(errorMessage, sendLink.status);
-      // }
-    } catch (error: any) {
-      console.log("📊 Error details:", {
-        status: error.response?.status,
-        statusText: error.response?.statusText,
-        data: error.response?.data,
-        code: error.code,
-        message: error.message,
-      });
-      // if (error.response?.status === 404) {
-      //         throw errorUtilities.createError("User not found in founders circle, please join the founders circle", 404);
-      //     } else if (error.response?.status === 403) {
-      //             throw errorUtilities.createError("User is not authorized for beta testing", 403);
-      //         } else {
-      throw errorUtilities.createError(
-        error?.response?.data?.message,
-        error?.response?.status,
-      );
-      // }
-    }
-    return responseUtilities.handleServicesResponse(
-      StatusCodes.Created,
-      GeneralResponses.SUCCESSFUL_PASSWORD_RESET_LINK_SENT,
-      user.email,
-    );
+    });
+    return responseUtilities.handleServicesResponse(StatusCodes.Created, PASSWORD_RESET_MESSAGE);
   },
 );
 
@@ -571,106 +491,47 @@ const resetPasswordService = errorUtilities.withServiceErrorHandling(
   }) => {
     const { token, newPassword, confirmNewPassword } = resetPayload;
     if (newPassword !== confirmNewPassword) {
-      throw errorUtilities.createError(
-        GeneralResponses.MISMATCHED_PASSWORD,
-        StatusCodes.BadRequest,
-      );
+      throw errorUtilities.createError(GeneralResponses.MISMATCHED_PASSWORD, StatusCodes.BadRequest);
     }
-    const tokenValidation = helperFunctions.validateToken(token);
-    const { userId, purpose } = tokenValidation as { userId: string; purpose?: string };
-    if (!userId || purpose !== "password-reset") {
-      console.error(
-        "ERROR====> PASSWORD RESET ERROR: Invalid token: Missing user ID",
-      );
-      throw errorUtilities.createError(
-        GeneralResponses.INVALID_TOKEN,
-        StatusCodes.BadRequest,
-      );
-    }
-    const user = await usersRepositories.getOne({ id: userId }, [
-      "id",
-      "email",
-      "password",
-      "role",
-      "isVerified",
-      "isActive",
-      "isBlocked",
-      "firstName",
-      "accessToken",
-    ]);
-    if (!user) {
-      throw errorUtilities.createError(
-        GeneralResponses.USER_NOT_FOUND,
-        StatusCodes.NotFound,
-      );
-    }
-    if (!user.isVerified) {
-      throw errorUtilities.createError(
-        GeneralResponses.UNVERIFIED_ACCOUNT,
-        StatusCodes.Forbidden,
-      );
-    }
-    if (!user.isActive) {
-      throw errorUtilities.createError(
-        GeneralResponses.INACTIVE_ACCOUNT,
-        StatusCodes.Forbidden,
-      );
-    }
+    const invalid = () => errorUtilities.createError(INVALID_RESET_LINK, StatusCodes.BadRequest);
+    const userId = getPasswordResetUserId(token, config.APP_JWT_SECRET || "");
+    if (!userId) throw invalid();
 
-    if (user.isBlocked) {
-      throw errorUtilities.createError(
-        GeneralResponses.BLOCKED_ACCOUNT,
-        StatusCodes.Forbidden,
-      );
-    }
-    const resetDigest = createHash("sha256").update(token).digest("hex");
-    const expectedResetToken = `reset:${resetDigest}`;
-    if (user.accessToken !== expectedResetToken) {
-      throw errorUtilities.createError(
-        "This password reset link has already been used or is no longer valid. Please request a new link.",
-        StatusCodes.BadRequest,
-      );
-    }
-
-    const hashedPassword = await helperFunctions.hashPassword(newPassword);
-    // Conditional update makes the reset single-use, even under concurrent
-    // requests. Also revoke the server-side session after a password change.
-    const [updated] = await Users.update(
-      {
-        password: hashedPassword,
-        accessToken: "",
-        refreshToken: "",
-        lastPasswordChangeAt: new Date(),
-      },
-      { where: { id: userId, accessToken: expectedResetToken } },
-    );
-    if (updated !== 1) {
-      throw errorUtilities.createError(
-        "This password reset link has already been used or is no longer valid. Please request a new link.",
-        StatusCodes.BadRequest,
-      );
-    }
-    const emailData = {
-      email: user.email,
-      firstName: user.firstName,
-    };
-    const emailPayload = {
-      url: `${config.NOTIFICATION_SERVICE_ROUTE}/auth-notification/password-reset-success`,
-      emailData,
-    };
-    endpointCallsUtilities
-      .processEmailsInBackground(emailPayload)
-      .catch((error) => {
-        console.error(
-          `Background email processing failed for ${user.email}:`,
-          error.message,
-        );
+    const expectedResetToken = passwordResetDigest(token);
+    // Prevent raw ORM/bcrypt errors (which may include credentials) from reaching
+    // the generic logger or response. Return only fixed operational errors.
+    let user: Users | null;
+    let updated: number;
+    try {
+      user = await Users.findOne({
+        where: { id: userId, accessToken: expectedResetToken, isVerified: true, isActive: true, isBlocked: false },
+        attributes: ["id", "email", "firstName", "lastPasswordChangeAt"],
+        raw: true, logging: false,
       });
-    return responseUtilities.handleServicesResponse(
-      StatusCodes.OK,
-      GeneralResponses.SUCCESSFUL_PASSWORD_RESET,
-      { email: user.email },
-    );
+      if (!user) throw invalid();
+      const hashedPassword = await helperFunctions.hashPassword(newPassword);
+      // Recheck expiry after hashing and consume only the still-current digest.
+      if (!getPasswordResetUserId(token, config.APP_JWT_SECRET || "")) throw invalid();
+      [updated] = await Users.update(
+        {
+          password: hashedPassword, accessToken: "", refreshToken: "",
+          lastPasswordChangeAt: new Date(Math.max(Date.now(), passwordSessionVersion(user.lastPasswordChangeAt) + 1)),
+        },
+        { where: { id: userId, accessToken: expectedResetToken, isVerified: true, isActive: true, isBlocked: false }, logging: false },
+      );
+    } catch (error: any) {
+      if (error?.isOperational && error?.message === INVALID_RESET_LINK) throw invalid();
+      throw errorUtilities.createError("Password reset could not be completed. Please try again.", StatusCodes.InternalServerError);
+    }
+    if (updated !== 1 || !user) throw invalid();
+    const emailData = { email: user.email, firstName: user.firstName };
+    schedulePasswordRecovery(async () => {
+      await axios.post(
+        `${config.NOTIFICATION_SERVICE_ROUTE}/auth-notification/password-reset-success`,
+        emailData, { timeout: 10000 },
+      );
+    });
+    return responseUtilities.handleServicesResponse(StatusCodes.OK, GeneralResponses.SUCCESSFUL_PASSWORD_RESET, { email: user.email });
   },
 );
 

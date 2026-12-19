@@ -8,7 +8,11 @@ export async function verifyLoginTurnstile(request: Request, response: Response,
   return verifyRegistrationTurnstile(request, response, next, process.env.ZABBOT_LOGIN_TURNSTILE_ENABLED === "true", "login");
 }
 
-export async function verifyRegistrationTurnstile(request: Request, response: Response, next: NextFunction, enabled: boolean, action: "signup" | "login" = "signup"): Promise<void> {
+export async function verifyPasswordResetTurnstile(request: Request, response: Response, next: NextFunction): Promise<void> {
+  return verifyRegistrationTurnstile(request, response, next, process.env.ZABBOT_PASSWORD_RESET_TURNSTILE_ENABLED === "true", "password-reset");
+}
+
+export async function verifyRegistrationTurnstile(request: Request, response: Response, next: NextFunction, enabled: boolean, action: "signup" | "login" | "password-reset" = "signup"): Promise<void> {
   const token = request.body?.turnstileToken;
   // Never forward the challenge credential to validation, persistence or logs.
   if (request.body && typeof request.body === "object") delete request.body.turnstileToken;

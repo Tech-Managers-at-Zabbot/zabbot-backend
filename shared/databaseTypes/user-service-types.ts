@@ -55,7 +55,7 @@ export interface UserAttributes {
     };
   };
   lastLoginAt?: Date;
-  lastPasswordChangeAt?: Date;
+  lastPasswordChangeAt?: Date | null;
   twoFactorEnabled?: boolean;
   securityQuestions?: {
     question: string;

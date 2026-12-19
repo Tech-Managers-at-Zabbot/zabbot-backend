@@ -4,13 +4,14 @@ import express, { Request, Response, NextFunction } from "express";
 import passport from "passport";
 import config from "../../../../config/config";
 import { generalAuthFunction } from "../../../../shared/middleware/authorization.middleware";
+import { isCurrentPasswordSession, passwordSessionVersion } from "../../../../shared/middleware/passwordSessionVersion";
 import Users from "../../../../shared/entities/user-service-entities/users/users.entities";
 import jwt from "jsonwebtoken";
 import { randomUUID, createHash, timingSafeEqual } from "crypto";
 import { loginLimiter, verifyOtpLimiter, resendOtpLimiter, passwordResetRequestLimiter, signupLimiter } from "../../middleware/authRateLimit.middleware";
 
 import { googleRegistrationProtectionEnabled, issueGoogleRegistrationProof, consumeGoogleRegistrationProof, rejectGoogleRegistration } from "../../middleware/googleRegistrationProof.middleware";
-import { verifyRegistrationTurnstile, verifySignupTurnstile, verifyLoginTurnstile } from "../../middleware/signupTurnstile.middleware";
+import { verifyRegistrationTurnstile, verifySignupTurnstile, verifyLoginTurnstile, verifyPasswordResetTurnstile } from "../../middleware/signupTurnstile.middleware";
 
 const router = express.Router();
 
@@ -29,19 +30,19 @@ router.post("/refresh-session", async (request: Request, response: Response): Pr
     const claims = jwt.verify(refreshToken, String(config.APP_JWT_SECRET), {
       algorithms: ["HS256"],
     });
-    if (typeof claims === "string" || typeof claims.userId !== "string") {
+    if (typeof claims === "string" || typeof claims.userId !== "string" || claims.purpose !== undefined) {
       return void response.status(401).json({ message: "Invalid refresh token" });
     }
 
     const user = await Users.findByPk(claims.userId, {
-      attributes: ["id", "email", "role", "refreshToken", "isActive", "isBlocked", "isVerified"],
+      attributes: ["id", "email", "role", "refreshToken", "isActive", "isBlocked", "isVerified", "lastPasswordChangeAt"],
     });
     if (!user || !user.isActive || user.isBlocked || !user.isVerified ||
-        user.refreshToken !== refreshToken) {
+        user.refreshToken !== refreshToken || !isCurrentPasswordSession(claims, user.lastPasswordChangeAt)) {
       return void response.status(401).json({ message: "Session expired. Please log in again" });
     }
 
-    const payload = { userId: user.id, email: user.email, role: user.role };
+    const payload = { userId: user.id, email: user.email, role: user.role, passwordVersion: passwordSessionVersion(user.lastPasswordChangeAt) };
     const accessToken = jwt.sign(payload, String(config.APP_JWT_SECRET), {
       expiresIn: "2h",
       algorithm: "HS256",
@@ -117,6 +118,7 @@ router.post(
 router.post(
   "/reset-password-request",
   passwordResetRequestLimiter,
+  verifyPasswordResetTurnstile,
   joiValidations.inputValidator(joiValidations.resendVerificationLinkSchema),
   emailAuthControllers.userPasswordResetRequestController
 );
@@ -181,7 +183,7 @@ router.post("/google/exchange", async (request: Request, response: Response): Pr
   );
   if (redeemed !== 1) return void response.status(401).json({ message: "Exchange code already used" });
 
-  const jwtPayload = { userId: user.id, email: user.email, role: user.role };
+  const jwtPayload = { userId: user.id, email: user.email, role: user.role, passwordVersion: passwordSessionVersion(user.lastPasswordChangeAt) };
   const token = jwt.sign(jwtPayload, String(config.APP_JWT_SECRET), {
     expiresIn: "2h", algorithm: "HS256",
   });

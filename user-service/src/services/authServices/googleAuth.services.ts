@@ -13,6 +13,7 @@ import {
 } from "../../../../shared/utilities";
 import { helperFunctions, endpointCallsUtilities } from "../../utilities/index";
 import config from "../../../../config/config";
+import { passwordSessionVersion } from "../../../../shared/middleware/passwordSessionVersion";
 import userRepositories from "../../repositories/userRepositories/users.repositories";
 import {
   UserRoles,
@@ -70,6 +71,7 @@ const googleOAuthRegister = async (
         userId: newUser.id,
         email: newUser.email,
         role: newUser.role,
+        passwordVersion: passwordSessionVersion(newUser.lastPasswordChangeAt),
       },
       expires: "2h",
     };
@@ -79,6 +81,7 @@ const googleOAuthRegister = async (
         userId: newUser.id,
         email: newUser.email,
         role: newUser.role,
+        passwordVersion: passwordSessionVersion(newUser.lastPasswordChangeAt),
       },
       expires: "30d",
     };
@@ -171,6 +174,7 @@ const googleOAuthLogin = async (
         userId: newUser.id,
         email: newUser.email,
         role: newUser.role,
+        passwordVersion: passwordSessionVersion(newUser.lastPasswordChangeAt),
       },
       expires: "2h",
     };
@@ -180,6 +184,7 @@ const googleOAuthLogin = async (
         userId: newUser.id,
         email: newUser.email,
         role: newUser.role,
+        passwordVersion: passwordSessionVersion(newUser.lastPasswordChangeAt),
       },
       expires: "30d",
     };

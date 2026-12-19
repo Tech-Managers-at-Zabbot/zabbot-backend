@@ -96,6 +96,7 @@ const userPasswordResetRequestController =
   errorUtilities.withControllerErrorHandling(
     async (request: Request, response: Response) => {
       const { email } = request.body;
+      response.setHeader("Cache-Control", "no-store");
       const requestPasswordReset =
         await emailAuthServices.passwordResetRequestService(email);
       return responseUtilities.responseHandler(
@@ -109,6 +110,7 @@ const userPasswordResetRequestController =
 
 const userResetPasswordController = errorUtilities.withControllerErrorHandling(
   async (request: Request, response: Response) => {
+    response.setHeader("Cache-Control", "no-store");
     const { token, newPassword, confirmNewPassword } = request.body;
     const resetPassword = await emailAuthServices.resetPasswordService({
       token,

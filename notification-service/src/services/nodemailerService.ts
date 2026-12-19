@@ -22,7 +22,7 @@ const transporter = nodemailer.createTransport({
 //   text: 'This is a test email sent using Nodemailer and SendGrid SMTP.',
 // };
 
-const sendEmailService = async (options: any) => {
+const sendEmailService = async (options: any, sensitive = false) => {
     try {
         const { to, subject, text, html } = options;
         if (!to || !subject || (!text && !html)) {
@@ -32,11 +32,12 @@ const sendEmailService = async (options: any) => {
         return {
             message: 'Email sent successfully',
             statusCode: 200,
-            data: info.response
+            data: sensitive ? undefined : info.response
         };
     }
     catch (error) {
-        console.error('Error sending email:', error);
+        if (sensitive) console.error('Password recovery email delivery failed');
+        else console.error('Error sending email:', error);
         throw new Error('Failed to send email');
     }
 }
