@@ -743,21 +743,10 @@ const sendgridSendPasswordResetLinkService =
       };
 
       try {
-        const emailResponse = await nodemailerService.sendEmailService(
-          messageDetails
-        );
-        console.log("Email sent:", emailResponse);
-        return responseUtilities.handleServicesResponse(
-          200,
-          "Email sent successfully",
-          emailResponse
-        );
-      } catch (error: any) {
-        console.error("Nodemailer error:", error);
-        throw errorUtilities.createError(
-          `Failed to send email: ${error.message}, please try again`,
-          500
-        );
+        await nodemailerService.sendEmailService(messageDetails, true);
+        return responseUtilities.handleServicesResponse(200, "Email sent successfully");
+      } catch {
+        throw errorUtilities.createError("Failed to send password recovery email", 500);
       }
     }
   );
@@ -813,18 +802,10 @@ const sendgridSendPasswordResetConfirmationService =
       };
 
       try {
-        const emailResponse = await nodemailerService.sendEmailService(
-          messageDetails
-        );
-        console.log("Email sent:", emailResponse);
-        return responseUtilities.handleServicesResponse(
-          200,
-          "Email sent successfully",
-          emailResponse
-        );
-      } catch (error: any) {
-        console.error("Nodemailer error:", error);
-        // throw errorUtilities.createError(`Failed to send email: ${error.message}, please try again`, 500);
+        await nodemailerService.sendEmailService(messageDetails, true);
+        return responseUtilities.handleServicesResponse(200, "Email sent successfully");
+      } catch {
+        throw errorUtilities.createError("Failed to send password recovery email", 500);
       }
     }
   );
