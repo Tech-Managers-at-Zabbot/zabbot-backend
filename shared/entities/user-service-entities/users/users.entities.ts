@@ -51,7 +51,7 @@ class Users extends Model<UserAttributes> implements UserAttributes {
         };
     };
     public lastLoginAt?: Date;
-    public lastPasswordChangeAt?: Date;
+    public lastPasswordChangeAt?: Date | null;
     public twoFactorEnabled?: boolean;
     public securityQuestions?: {
         question: string;

@@ -7,6 +7,7 @@ on:
       - "cronJob-services/**"
       - "config/**"
       - "user-service/**"
+      - "notification-service/**"
       - "lesson-service/**"
       - "pronunciation-feedback-service/**"
       - "payment-service/**"
@@ -36,7 +37,7 @@ jobs:
         run: |
           set -euo pipefail
           npm ci --include=dev
-          for dir in config shared user-service lesson-service payment-service pronunciation-feedback-service; do
+          for dir in config shared user-service lesson-service payment-service pronunciation-feedback-service notification-service; do
             echo "::group::Install $dir"
             (cd "$dir" && npm ci --include=dev --onnxruntime-node-install=skip)
             echo "::endgroup::"
@@ -45,7 +46,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          for dir in config shared user-service lesson-service payment-service pronunciation-feedback-service; do
+          for dir in config shared user-service lesson-service payment-service pronunciation-feedback-service notification-service; do
             echo "::group::Build $dir"
             (cd "$dir" && npm run build)
             echo "::endgroup::"
@@ -106,3 +107,7 @@ jobs:
         run: npx ts-node --transpile-only user-service/src/services/authServices/emailVerification.regression.test.ts
       - name: Login Turnstile action binding and enforcement tests
         run: npx ts-node --transpile-only user-service/src/middleware/loginTurnstile.test.ts
+      - name: SEC-09G password recovery and session invalidation regression tests
+        run: npx ts-node --prefer-ts-exts --transpile-only user-service/src/services/authServices/passwordReset.regression.test.ts
+      - name: SEC-09G password recovery email sanitization tests
+        run: npx ts-node --prefer-ts-exts --transpile-only notification-service/src/services/passwordRecoveryEmail.regression.test.ts

@@ -2,6 +2,7 @@ import { Response, NextFunction } from "express";
 import jwt, { JwtPayload } from "jsonwebtoken";
 import Users from "../entities/user-service-entities/users/users.entities";
 import config from "../../config/config";
+import { isCurrentPasswordSession } from "./passwordSessionVersion";
 
 export const generalAuthFunction = async (
   request: JwtPayload,
@@ -30,10 +31,14 @@ export const generalAuthFunction = async (
     let verifiedUser: any;
 
     try {
-      verifiedUser = jwt.verify(authorizationToken, `${config.APP_JWT_SECRET}`);
+      verifiedUser = jwt.verify(authorizationToken, `${config.APP_JWT_SECRET}`, { algorithms: ["HS256"] });
       const decodedToken: any = verifiedUser;
+      if (typeof decodedToken !== "object" || !decodedToken || typeof decodedToken.userId !== "string" || decodedToken.purpose !== undefined) {
+        return response.status(401).json({ status: "error", message: "Invalid access token" });
+      }
       const projection = [
         "refreshToken",
+        "lastPasswordChangeAt",
         "isVerified",
         "isActive",
         "isBlocked",
@@ -62,7 +67,7 @@ export const generalAuthFunction = async (
         });
       }
 
-      if (!userDetails.refreshToken) {
+      if (!userDetails.refreshToken || !isCurrentPasswordSession(decodedToken, userDetails.lastPasswordChangeAt)) {
         return response.status(403).json({
           status: "error",
           message: "Please login again.",
