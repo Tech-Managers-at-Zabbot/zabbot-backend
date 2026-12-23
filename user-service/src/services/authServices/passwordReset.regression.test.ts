@@ -5,11 +5,12 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import Module from "node:module";
 import jwt from "jsonwebtoken";
+import bcrypt from "bcryptjs";
 import { randomUUID } from "crypto";
 import { Op } from "sequelize";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
-import { createPasswordResetToken, getPasswordResetUserId, passwordResetDigest, PASSWORD_RESET_MESSAGE, INVALID_RESET_LINK } from "./passwordResetSecurity";
+import { createPasswordResetToken, getPasswordResetUserId, passwordResetDigest, PASSWORD_RESET_MESSAGE, INVALID_RESET_LINK, PASSWORD_RESET_REUSE } from "./passwordResetSecurity";
 import { isCurrentPasswordSession, passwordSessionVersion } from "../../../../shared/middleware/passwordSessionVersion";
 import { verifyPasswordResetTurnstile, verifySignupTurnstile, verifyLoginTurnstile } from "../../middleware/signupTurnstile.middleware";
 
@@ -84,7 +85,7 @@ function loadUnderMocks() {
     if (request.endsWith("/general.responses")) return { GeneralResponses: fakeNames };
     if (request.endsWith("/otp.responses")) return { OtpResponses: fakeNames };
     if (request.endsWith("/statusCodes.responses")) return {
-      SpecialCodeMessage: fakeNames, StatusCodes: { OK: 200, Created: 201, BadRequest: 400, Unauthorized: 401, Forbidden: 403, NotFound: 404, InternalServerError: 500 },
+      SpecialCodeMessage: fakeNames, StatusCodes: { OK: 200, Created: 201, BadRequest: 400, Unauthorized: 401, Forbidden: 403, NotFound: 404, Conflict: 409, InternalServerError: 500 },
     };
     if (request.endsWith("/publicName") || request.endsWith("/outbox") ||
         request.endsWith("/otp.repositories") || request.endsWith("/otp.entities") ||
@@ -111,7 +112,7 @@ const { service, auth, router } = loadUnderMocks();
 const tick = () => new Promise(resolve => setImmediate(resolve));
 const reset = () => {
   accounts = [{ ...initial }]; deliveries = []; lookups = 0;
-  compare = async () => true; hash = async () => "new-hash"; send = async () => {};
+  compare = async () => false; hash = async () => "new-hash"; send = async () => {};
   lookupError = null; updateError = null;
 };
 const tokenFromMail = (index = 0) => new URL(deliveries[index].data.resetUrl).searchParams.get("token");
@@ -320,4 +321,71 @@ test("B06: delivery/lookup errors cannot leak reset values or change the request
     console.error = original;
     await tick();
   }
+});
+
+test("E1: current password is rejected without consuming link, changing sessions or sending success mail; different password succeeds", async () => {
+  reset();
+  const current = "CurrentPassword123";
+  accounts[0].password = await bcrypt.hash(current, 4);
+  compare = (candidate, digest) => bcrypt.compare(candidate, digest);
+  hash = candidate => bcrypt.hash(candidate, 4);
+  await service.passwordResetRequestService(initial.email); await tick();
+  const token = tokenFromMail();
+  const before = { ...accounts[0] };
+  const same = { token, newPassword: current, confirmNewPassword: current };
+  await assert.rejects(service.resetPasswordService(same),
+    error => error.statusCode === 409 && error.message === PASSWORD_RESET_REUSE);
+  assert.deepEqual(accounts[0], before);
+  await tick();
+  assert.equal(deliveries.length, 1);
+  const result = await service.resetPasswordService(resetPayload(token));
+  assert.equal(result.statusCode, 200);
+  assert.equal(await bcrypt.compare(current, accounts[0].password), false);
+  assert.equal(await bcrypt.compare("NewPassword123", accounts[0].password), true);
+  assert.equal(accounts[0].accessToken, "");
+  assert.equal(accounts[0].refreshToken, "");
+  await tick();
+  assert.equal(deliveries.filter(d => d.url.endsWith("password-reset-success")).length, 1);
+  await assert.rejects(service.resetPasswordService(same), error => error.message === INVALID_RESET_LINK);
+});
+
+test("E1: invalid token never compares passwords; accounts without a password can establish one", async () => {
+  reset();
+  let comparisons = 0;
+  compare = async () => { comparisons++; throw new Error("unexpected comparison"); };
+  await assert.rejects(service.resetPasswordService(resetPayload("invalid")), error => error.message === INVALID_RESET_LINK);
+  assert.equal(comparisons, 0);
+  accounts[0].password = null;
+  await service.passwordResetRequestService(initial.email); await tick();
+  assert.equal((await service.resetPasswordService(resetPayload(tokenFromMail()))).statusCode, 200);
+  assert.equal(comparisons, 0);
+  assert.equal(accounts[0].password, "new-hash");
+  await tick();
+});
+
+test("E1: concurrent password change prevents overwriting a hash that was not compared", async () => {
+  reset();
+  await service.passwordResetRequestService(initial.email); await tick();
+  const token = tokenFromMail();
+  hash = async () => {
+    accounts[0].password = "concurrently-changed-hash";
+    return "new-hash";
+  };
+  await assert.rejects(service.resetPasswordService(resetPayload(token)), error => error.message === INVALID_RESET_LINK);
+  assert.equal(accounts[0].password, "concurrently-changed-hash");
+  assert.equal(accounts[0].accessToken, passwordResetDigest(token));
+  await tick();
+  assert.equal(deliveries.length, 1);
+});
+
+test("E1: comparison failure returns generic operational error and preserves reset link/session", async () => {
+  reset();
+  await service.passwordResetRequestService(initial.email); await tick();
+  const before = { ...accounts[0] };
+  compare = async () => { throw new Error("private-password-or-hash"); };
+  await assert.rejects(service.resetPasswordService(resetPayload(tokenFromMail())), error =>
+    error.statusCode === 500 && !error.message.includes("private"));
+  assert.deepEqual(accounts[0], before);
+  await tick();
+  assert.equal(deliveries.length, 1);
 });
