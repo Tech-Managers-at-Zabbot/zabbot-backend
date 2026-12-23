@@ -23,7 +23,7 @@ import Otp from "../../../../shared/entities/user-service-entities/otp/otp.entit
 import { Op } from "sequelize";
 import { randomUUID } from "crypto";
 import { passwordSessionVersion } from "../../../../shared/middleware/passwordSessionVersion";
-import { createPasswordResetToken, getPasswordResetUserId, passwordResetDigest, schedulePasswordRecovery, PASSWORD_RESET_MESSAGE, INVALID_RESET_LINK } from "./passwordResetSecurity";
+import { createPasswordResetToken, getPasswordResetUserId, passwordResetDigest, schedulePasswordRecovery, PASSWORD_RESET_MESSAGE, INVALID_RESET_LINK, PASSWORD_RESET_REUSE } from "./passwordResetSecurity";
 import {
   UserAttributes,
   UserRoles,
@@ -505,10 +505,19 @@ const resetPasswordService = errorUtilities.withServiceErrorHandling(
     try {
       user = await Users.findOne({
         where: { id: userId, accessToken: expectedResetToken, isVerified: true, isActive: true, isBlocked: false },
-        attributes: ["id", "email", "firstName", "lastPasswordChangeAt"],
+        attributes: ["id", "email", "firstName", "password", "lastPasswordChangeAt"],
         raw: true, logging: false,
       });
       if (!user) throw invalid();
+      // Compare plaintext against the current salted hash, only after a valid
+      // latest reset token identifies an eligible account. Accounts without an
+      // existing password (e.g. Google-only accounts) can establish one.
+      const reusesCurrentPassword = Boolean(user.password &&
+        await helperFunctions.comparePasswords(newPassword, user.password));
+      if (!getPasswordResetUserId(token, config.APP_JWT_SECRET || "")) throw invalid();
+      if (reusesCurrentPassword) {
+        throw errorUtilities.createError(PASSWORD_RESET_REUSE, StatusCodes.Conflict);
+      }
       const hashedPassword = await helperFunctions.hashPassword(newPassword);
       // Recheck expiry after hashing and consume only the still-current digest.
       if (!getPasswordResetUserId(token, config.APP_JWT_SECRET || "")) throw invalid();
@@ -517,10 +526,15 @@ const resetPasswordService = errorUtilities.withServiceErrorHandling(
           password: hashedPassword, accessToken: "", refreshToken: "",
           lastPasswordChangeAt: new Date(Math.max(Date.now(), passwordSessionVersion(user.lastPasswordChangeAt) + 1)),
         },
-        { where: { id: userId, accessToken: expectedResetToken, isVerified: true, isActive: true, isBlocked: false }, logging: false },
+        { where: { id: userId, accessToken: expectedResetToken, isVerified: true, isActive: true, isBlocked: false,
+          password: user.password }, logging: false },
       );
     } catch (error: any) {
       if (error?.isOperational && error?.message === INVALID_RESET_LINK) throw invalid();
+      if (error?.isOperational && error?.statusCode === StatusCodes.Conflict &&
+          error?.message === PASSWORD_RESET_REUSE) {
+        throw errorUtilities.createError(PASSWORD_RESET_REUSE, StatusCodes.Conflict);
+      }
       throw errorUtilities.createError("Password reset could not be completed. Please try again.", StatusCodes.InternalServerError);
     }
     if (updated !== 1 || !user) throw invalid();

@@ -5,6 +5,8 @@ export const PASSWORD_RESET_MESSAGE =
   "If an eligible account exists for this email address, a password reset link will be sent.";
 export const INVALID_RESET_LINK =
   "This password reset link is invalid, expired, or no longer valid. Please request a new link.";
+export const PASSWORD_RESET_REUSE =
+  "Your new password must be different from your current password.";
 const TTL_SECONDS = 600;
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
