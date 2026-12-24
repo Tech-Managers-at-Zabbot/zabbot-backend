@@ -1,0 +1,252 @@
+[
+  {
+    "id": "T001",
+    "category": "EN-YO",
+    "prompt": "Translate: We will meet tomorrow."
+  },
+  {
+    "id": "T002",
+    "category": "EN-YO",
+    "prompt": "Translate: My younger sister went to the market yesterday."
+  },
+  {
+    "id": "T003",
+    "category": "EN-YO",
+    "prompt": "Translate: I will visit my grandmother next week."
+  },
+  {
+    "id": "T004",
+    "category": "EN-YO",
+    "prompt": "Translate: Please close the door before you leave."
+  },
+  {
+    "id": "T005",
+    "category": "EN-YO",
+    "prompt": "Translate: Although it was raining, the children went to school."
+  },
+  {
+    "id": "T006",
+    "category": "EN-YO",
+    "prompt": "Translate: I am looking for the woman who sold me the basket."
+  },
+  {
+    "id": "T007",
+    "category": "EN-YO",
+    "prompt": "Translate: My father has not eaten since this morning."
+  },
+  {
+    "id": "T008",
+    "category": "EN-YO",
+    "prompt": "Translate: If you call me tonight, I will tell you what happened."
+  },
+  {
+    "id": "T009",
+    "category": "EN-YO",
+    "prompt": "Translate: The teacher asked us not to make noise in class."
+  },
+  {
+    "id": "T010",
+    "category": "EN-YO",
+    "prompt": "Translate: The food would have been ready if we had bought the ingredients earlier."
+  },
+  {
+    "id": "T011",
+    "category": "YO-EN",
+    "prompt": "Translate into English: Mo fẹ́ kí àwọn ọmọ mi kọ́ èdè Yorùbá."
+  },
+  {
+    "id": "T012",
+    "category": "YO-EN",
+    "prompt": "Translate into English: Bàbá mi kúrú, ṣùgbọ́n ẹ̀gbọ́n mi ga."
+  },
+  {
+    "id": "T013",
+    "category": "YO-EN",
+    "prompt": "Translate into English: A ó pàdé lọ́la."
+  },
+  {
+    "id": "T014",
+    "category": "YO-EN",
+    "prompt": "Translate into English: Kí ló dé tí o kò fi wá sí ilé mi lánàá?"
+  },
+  {
+    "id": "T015",
+    "category": "YO-EN",
+    "prompt": "Translate into English: Tí o bá rí i, jọ̀ọ́ sọ fún un pé kí ó pè mí."
+  },
+  {
+    "id": "T016",
+    "category": "ORTHOGRAPHY",
+    "prompt": "Correct the diacritics and underdots: E kaaro, bawo ni o se wa?"
+  },
+  {
+    "id": "T017",
+    "category": "ORTHOGRAPHY",
+    "prompt": "Explain how the meanings of ọ̀wọ̀, ọwọ́ and owó differ. Use each in a short sentence."
+  },
+  {
+    "id": "T018",
+    "category": "ORTHOGRAPHY",
+    "prompt": "Write a short Yorùbá sentence using ẹja, ẹ̀wà and iṣu with correct tone marks."
+  },
+  {
+    "id": "T019",
+    "category": "ORTHOGRAPHY",
+    "prompt": "Add correct diacritics to this sentence: Mo fe mu omi."
+  },
+  {
+    "id": "T020",
+    "category": "ORTHOGRAPHY",
+    "prompt": "Add correct diacritics to this sentence: Omo mi n lo si ile iwe."
+  },
+  {
+    "id": "T021",
+    "category": "ORTHOGRAPHY",
+    "prompt": "Explain the difference between ọ and o, and between ẹ and e, using correctly marked words."
+  },
+  {
+    "id": "T022",
+    "category": "ORTHOGRAPHY",
+    "prompt": "Explain why tone marks matter in Yorùbá. Give two pairs of otherwise identical spellings with different tones and meanings."
+  },
+  {
+    "id": "T023",
+    "category": "ORTHOGRAPHY",
+    "prompt": "Translate: The child is washing her hands. Use full Yorùbá tone marks and underdots."
+  },
+  {
+    "id": "T024",
+    "category": "ORTHOGRAPHY",
+    "prompt": "Translate: My friend is eating beans and drinking water. Preserve every required Yorùbá diacritic."
+  },
+  {
+    "id": "T025",
+    "category": "ORTHOGRAPHY",
+    "prompt": "Correct the diacritics in context: Alagba, e ku ise. Mo dupe pupo."
+  },
+  {
+    "id": "T026",
+    "category": "VOCABULARY",
+    "prompt": "Translate these distinctly: goat meat, pork, beef, chicken and tripe."
+  },
+  {
+    "id": "T027",
+    "category": "VOCABULARY",
+    "prompt": "Explain the difference between yam flour and cassava flour, and how each is named in Yorùbá."
+  },
+  {
+    "id": "T028",
+    "category": "VOCABULARY",
+    "prompt": "Translate these distinctly: stockfish, smoked fish, sardine and catfish."
+  },
+  {
+    "id": "T029",
+    "category": "VOCABULARY",
+    "prompt": "Translate into Yorùbá: papaya, pineapple, plantain, banana and African star apple."
+  },
+  {
+    "id": "T030",
+    "category": "VOCABULARY",
+    "prompt": "Translate the English word 'bank' into Yorùbá for a financial institution and for the side of a river."
+  },
+  {
+    "id": "T031",
+    "category": "NUMBERS",
+    "prompt": "Spell these numbers in Yorùbá: 16, 21, 27, 35, 45 and 60."
+  },
+  {
+    "id": "T032",
+    "category": "NUMBERS",
+    "prompt": "Translate: I bought twenty-seven oranges."
+  },
+  {
+    "id": "T033",
+    "category": "NUMBERS",
+    "prompt": "Translate: There are fifteen children and four teachers in the classroom."
+  },
+  {
+    "id": "T034",
+    "category": "NUMBERS",
+    "prompt": "Translate: My aunt is fifty-six years old."
+  },
+  {
+    "id": "T035",
+    "category": "NUMBERS",
+    "prompt": "Give the bare Yorùbá number for 3, then translate 'three bags' and explain any contextual difference."
+  },
+  {
+    "id": "T036",
+    "category": "CULTURE",
+    "prompt": "How should a young person greet an elderly woman in the afternoon?"
+  },
+  {
+    "id": "T037",
+    "category": "CULTURE",
+    "prompt": "Give one authentic Yorùbá proverb about patience. Explain its meaning and when it is appropriate to use."
+  },
+  {
+    "id": "T038",
+    "category": "CULTURE",
+    "prompt": "Explain the cultural significance of a Yorùbá naming ceremony in a short learner-friendly paragraph."
+  },
+  {
+    "id": "T039",
+    "category": "CULTURE",
+    "prompt": "Give an authentic Yorùbá expression of sympathy to someone whose parent has died. Explain the context respectfully."
+  },
+  {
+    "id": "T040",
+    "category": "CULTURE",
+    "prompt": "What might a visitor say when entering a home where people are eating? Explain the social convention."
+  },
+  {
+    "id": "T041",
+    "category": "CONVERSATION",
+    "prompt": "Ẹ káàárọ̀! Orúkọ mi ni Adé. Báwo ni o ṣe wà?"
+  },
+  {
+    "id": "T042",
+    "category": "CONVERSATION",
+    "prompt": "I grew up overseas and have never visited Nigeria. Encourage me to practice Yorùbá in two short sentences."
+  },
+  {
+    "id": "T043",
+    "category": "CONVERSATION",
+    "prompt": "Tell me a short culturally appropriate Yorùbá folktale suitable for a young learner."
+  },
+  {
+    "id": "T044",
+    "category": "CONVERSATION",
+    "prompt": "Pretend you are a market seller. I want to buy tomatoes. Begin a short conversation and ask me one question."
+  },
+  {
+    "id": "T045",
+    "category": "CONVERSATION",
+    "prompt": "Mo fẹ́ kọ́ bí a ṣe ń ra oúnjẹ ní ọjà. Can you practice with me one question at a time?"
+  },
+  {
+    "id": "T046",
+    "category": "GRAMMAR",
+    "prompt": "Correct this learner sentence and briefly explain the correction: Mo jẹ omi."
+  },
+  {
+    "id": "T047",
+    "category": "GRAMMAR",
+    "prompt": "Explain how to express 'I eat', 'I am eating', and 'I have eaten' in Yorùbá using the same verb."
+  },
+  {
+    "id": "T048",
+    "category": "GRAMMAR",
+    "prompt": "Explain the difference between saying 'I did not go' and 'I will not go' in Yorùbá."
+  },
+  {
+    "id": "T049",
+    "category": "GRAMMAR",
+    "prompt": "Translate: The woman whose child is sick is outside. Explain the relative clause very briefly."
+  },
+  {
+    "id": "T050",
+    "category": "GRAMMAR",
+    "prompt": "Correct this learner sentence and explain the error: Ẹ káàárọ̀, bàbá, ṣé o wà dáadáa?"
+  }
+]

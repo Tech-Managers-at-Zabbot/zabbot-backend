@@ -1,0 +1,54 @@
+name: AI-001 Ore Yoruba model benchmark (temporary)
+
+on:
+  push:
+    branches:
+      - evaluation/ai-001-ore-model-benchmark
+    paths:
+      - ".github/workflows/ai001-ore-benchmark.yml"
+      - "tools/ai001-ore-benchmark/**"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ai001-ore-model-benchmark
+  cancel-in-progress: false
+
+jobs:
+  benchmark:
+    if: github.ref == 'refs/heads/evaluation/ai-001-ore-model-benchmark'
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Validate benchmark and blinding (no API calls)
+        env:
+          AI001_OUTPUT_DIR: ai001-self-test
+        run: python tools/ai001-ore-benchmark/benchmark.py --self-test
+      - name: Run four-model benchmark using temporary STAGING OpenAI secret
+        env:
+          ZABBOT_STAGING_OPENAI_API_KEY: ${{ secrets.ZABBOT_STAGING_OPENAI_API_KEY }}
+          AI001_OUTPUT_DIR: ai001-output
+        run: python tools/ai001-ore-benchmark/benchmark.py
+      - name: Upload blinded reviewer report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: AI001-BLIND-REVIEW
+          path: ai001-output/blind/
+          if-no-files-found: warn
+          retention-days: 7
+      - name: Upload model key and measured usage separately
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: AI001-REVEAL-AFTER-SCORING
+          path: ai001-output/reveal/
+          if-no-files-found: warn
+          retention-days: 7
