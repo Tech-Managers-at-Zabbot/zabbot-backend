@@ -335,7 +335,8 @@ router.post("/conversations/:conversationId/send", ...(enforceChat ? [requirePre
         "Content-Type": "application/json",
       },
       body: JSON.stringify({
-        model: "gpt-4.1-mini",
+        model: "gpt-6-luna",
+        reasoning_effort: "none",
         messages: [
           { role: "system", content: yorubaSystemPrompt },
           { role: "user", content: message.trim() },
