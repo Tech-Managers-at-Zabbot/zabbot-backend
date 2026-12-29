@@ -59,6 +59,18 @@ router.get(
     : []),
   getLessonWithContentsController,
 );
+// ADMIN inspection is deliberately separate from learner entitlement. Inactive
+// curriculum remains inaccessible through the learner-facing route above.
+router.get(
+  "/admin/lesson-with-contents/:lessonId",
+  generalAuthFunction,
+  rolePermit(["admin"]),
+  (_req, res, next) => {
+    res.setHeader("Cache-Control", "private, no-store");
+    next();
+  },
+  getLessonWithContentsController,
+);
 router.get(
   "/language-lessons/:languageId",
   generalAuthFunction,
