@@ -1,8 +1,33 @@
-import { Transaction } from "sequelize";
+import { Op, Transaction } from "sequelize";
+import Contents from "../../../shared/entities/lesson-service-entities/content/content";
 import { errorUtilities, responseUtilities } from "../../../shared/utilities";
 import Lessons from "../../../shared/entities/lesson-service-entities/lesson/lesson";
-import { LessonAttributes } from "../../../shared/databaseTypes/lesson-service-types";
+import { ContentType, LessonAttributes } from "../../../shared/databaseTypes/lesson-service-types";
 import { StatusCodes } from "../../../shared/statusCodes/statusCodes.responses";
+
+// Counts used in learner-facing Step metadata only. Do not overwrite stored
+// lesson totals, learner progress, or fetch protected curriculum text.
+export async function withVocabularyCounts<T extends { id: string }>(
+  lessons: T[],
+): Promise<Array<T & { totalContents: number }>> {
+  if (lessons.length === 0) return [];
+  const ids = [...new Set(lessons.map((lesson) => lesson.id))];
+  const rows = await Contents.count({
+    where: {
+      lessonId: { [Op.in]: ids },
+      contentType: ContentType.NORMAL,
+      isGrammarRule: false,
+    },
+    group: ["lessonId"],
+  });
+  const countByLesson = new Map(
+    rows.map((row) => [String(row.lessonId), Number(row.count)]),
+  );
+  return lessons.map((lesson) => ({
+    ...lesson,
+    totalContents: countByLesson.get(lesson.id) ?? 0,
+  }));
+}
 
 const lessonRepositories = {
   getLessons: async (filter?: { courseId?: string; isActive?: boolean }) => {
