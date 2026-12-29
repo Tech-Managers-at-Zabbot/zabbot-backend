@@ -111,3 +111,5 @@ jobs:
         run: npx ts-node --prefer-ts-exts --transpile-only user-service/src/services/authServices/passwordReset.regression.test.ts
       - name: SEC-09G password recovery email sanitization tests
         run: npx ts-node --prefer-ts-exts --transpile-only notification-service/src/services/passwordRecoveryEmail.regression.test.ts
+      - name: CUR-05 vocabulary-only Step count regression tests (mocked database)
+        run: node --test lesson-service/test/vocabulary-count.regression.test.cjs

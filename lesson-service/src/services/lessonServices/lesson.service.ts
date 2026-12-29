@@ -1,5 +1,5 @@
 import { v4 } from "uuid";
-import lessonRepositories from "../../repositories/lesson.repository";
+import lessonRepositories, { withVocabularyCounts } from "../../repositories/lesson.repository";
 import {
   errorUtilities,
   responseUtilities,
@@ -15,7 +15,7 @@ import { users_service_db } from "../../../../config/databases";
 
 const getLessons = errorUtilities.withServiceErrorHandling(async () => {
   const lessons = await lessonRepositories.getLessons();
-  return responseUtilities.handleServicesResponse(StatusCodes.OK, "", lessons);
+  return responseUtilities.handleServicesResponse(StatusCodes.OK, "", await withVocabularyCounts(lessons));
 });
 
 const getLesson = errorUtilities.withServiceErrorHandling(
@@ -25,7 +25,8 @@ const getLesson = errorUtilities.withServiceErrorHandling(
       throw errorUtilities.createError(`Lesson not found`, 404);
     }
 
-    return responseUtilities.handleServicesResponse(StatusCodes.OK, "", lesson);
+    const [countedLesson] = await withVocabularyCounts([lesson]);
+    return responseUtilities.handleServicesResponse(StatusCodes.OK, "", countedLesson);
   },
 );
 
@@ -51,7 +52,8 @@ const getLessonsForLanguage = errorUtilities.withServiceErrorHandling(
     const courseById = new Map(
       courses.filter(Boolean).map((course: any) => [course.id, course]),
     );
-    const lessonsWithCourseAvailability = getLanguageLessons.map((lesson: any) => ({
+    const countedLessons = await withVocabularyCounts(getLanguageLessons);
+    const lessonsWithCourseAvailability = countedLessons.map((lesson: any) => ({
       ...lesson,
       course: courseById.get(lesson.courseId) || null,
     }));
@@ -78,14 +80,15 @@ const getLessonsForCourse = errorUtilities.withServiceErrorHandling(
     // Never include paid lesson contents in a tile listing response.
     // Access to an individual lesson's contents is checked separately.
     const enforce = process.env.ZABBOT_SUBSCRIPTION_GATING_ENFORCE === "true";
+    const countedLessons = await withVocabularyCounts(getCourseLessons);
     const getLessonsContents = enforce
-      ? getCourseLessons.map((lesson: Record<string, any>) => ({
+      ? countedLessons.map((lesson: Record<string, any>) => ({
           course: course || null,
           ...lesson,
           contents: [],
         }))
       : await Promise.all(
-          getCourseLessons.map(async (lesson: Record<string, any>) => {
+          countedLessons.map(async (lesson: Record<string, any>) => {
             const contents = await contentRepositories.getLessonContents(lesson?.id);
             return {
               course: course || null,
@@ -109,6 +112,7 @@ const getLessonWithContents = errorUtilities.withServiceErrorHandling(
       throw errorUtilities.createError(`Lesson not found`, 404);
     }
 
+    const [countedLesson] = await withVocabularyCounts([lesson]);
     const contentsData = await contentRepositories.getLessonContents(lessonId);
 
     const contents = await Promise.all(
@@ -133,7 +137,7 @@ const getLessonWithContents = errorUtilities.withServiceErrorHandling(
     return responseUtilities.handleServicesResponse(
       StatusCodes.OK,
       "Successful",
-      { lesson, contents, lessonQuizzes },
+      { lesson: countedLesson, contents, lessonQuizzes },
     );
   },
 );
