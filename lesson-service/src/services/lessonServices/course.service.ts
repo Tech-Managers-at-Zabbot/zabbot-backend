@@ -6,7 +6,7 @@ import {
 import { v4 } from "uuid";
 import { StatusCodes } from "../../../../shared/statusCodes/statusCodes.responses";
 import contentRepositories from "../../repositories/content.repository";
-import lessonRepositories from "../../repositories/lesson.repository";
+import lessonRepositories, { withVocabularyCounts } from "../../repositories/lesson.repository";
 import quizRepositories from "../../repositories/quiz.repository";
 import userCourseRepositories from "../../repositories/user-course.repository";
 import { CourseResponses } from "../../responses/responses";
@@ -160,7 +160,7 @@ const getCourseWithLessonsService = errorUtilities.withServiceErrorHandling(
     return responseUtilities.handleServicesResponse(
       StatusCodes.OK,
       CourseResponses.PROCESS_SUCCESSFUL,
-      { course, lessons },
+      { course, lessons: await withVocabularyCounts(lessons) },
     );
   },
 );
