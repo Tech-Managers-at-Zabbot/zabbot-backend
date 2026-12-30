@@ -23,3 +23,23 @@ test("word approval requires approved audio and does not write on rejection",asy
 test("disabled Step accepts empty assignments, enabling empty is rejected; stale revisions rejected",async()=>{const parent={id,languageId:lang,enabled:false};const revision=fingerprint({enabled:false,links:[]});query=sql=>sql.includes("FROM public.lessons WHERE")?[parent]:[];statements=[];let r=await call("PUT /steps/:id",{id},{enabled:true,links:[],revision});assert.equal(r.status,400);assert.ok(!statements.some(s=>s.startsWith("DELETE")));r=await call("PUT /steps/:id",{id},{enabled:false,links:[],revision:"0".repeat(64)});assert.equal(r.status,409);r=await call("PUT /steps/:id",{id},{enabled:false,links:[],revision});assert.equal(r.status,200);assert.ok(statements.some(s=>s.startsWith('UPDATE public.lessons SET "foundationVocabularyEnabled"')));});
 test("cross-language association rejected before writes",async()=>{const parent={id,languageId:lang,enabled:false};query=sql=>sql.includes("FROM public.lessons WHERE")?[parent]:sql.includes("FROM public.foundation_words WHERE")?[{id:other,languageId:other,status:"approved"}]:[];statements=[];const r=await call("PUT /steps/:id",{id},{enabled:false,links:[{wordId:other,approved:false}],revision:fingerprint({enabled:false,links:[]})});assert.equal(r.status,400);assert.ok(!statements.some(s=>s.startsWith("DELETE")||s.startsWith("UPDATE")));});
 test("dry run guarded, additive, no existing-row data mutations and ends rollback",()=>{assert.match(migration,/STAGING_ONLY/);assert.match(migration,/foundationVocabularyEnabled" boolean NOT NULL DEFAULT false/);assert.match(migration,/wordBreakdownEnabled" boolean NOT NULL DEFAULT false/);assert.match(migration,/Existing curriculum fingerprint changed/);assert.match(migration,/ROLLBACK;\s*$/);assert.doesNotMatch(migration,/\bCOMMIT;|\bTRUNCATE\b|\bDELETE FROM\b|\bUPDATE public\./i);});
+test("new word with blank or omitted stable key is generated; mixed-case tones canonicalized",()=>{
+ const {wordFields}=mod.exports;
+ const payload={languageId:lang,yorubaText:"Ilé",englishGloss:"House",senseKey:"general",phoneticGuide:"",tones:["RE","mi","dO"]};
+ const d=wordFields({...payload,stableKey:""},id);
+ assert.match(d.stableKey,/^house-general-[a-f0-9]{32}$/);
+ assert.equal(d.tones,'["Re","Mi","Do"]');
+ assert.equal(wordFields(payload,id).stableKey,d.stableKey);
+ assert.notEqual(wordFields(payload,other).stableKey,d.stableKey);
+ assert.equal(wordFields({...payload,stableKey:"house-general"},id).stableKey,"house-general");
+ assert.throws(()=>wordFields({...payload,stableKey:""},undefined),/Stable key/);
+ assert.throws(()=>wordFields({...payload,tones:["FA"]},id),/Tones must be/);
+ assert.throws(()=>wordFields({...payload,englishGloss:""},id),/English meaning/);
+});
+test("existing stable key remains immutable even if wording changes",async()=>{
+ query=sql=>sql.includes("pg_advisory")?[]:sql.includes("FOR UPDATE")?[{id,version:1,status:"draft",languageId:lang,stableKey:"keep-me"}]:[];
+ statements=[];
+ const payload={languageId:lang,stableKey:"new-id",yorubaText:"Ilé",englishGloss:"Home",senseKey:"general",tones:["RE","MI"],version:1};
+ const r=await call("PUT /words/:id",{id},payload);
+ assert.equal(r.status,409);assert.ok(!statements.some(s=>s.startsWith("UPDATE")));
+});
