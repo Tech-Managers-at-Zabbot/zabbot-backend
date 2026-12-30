@@ -2,6 +2,7 @@ import { Request, Response } from "express";
 import lessonService from "../services/lessonServices/lesson.service";
 import { errorUtilities, responseUtilities } from "../../../shared/utilities";
 import courseService from "../services/lessonServices/course.service";
+import contentRepositories from "../repositories/content.repository";
 
 // Controller to get all lessons
 export const getLessonsController = errorUtilities.withControllerErrorHandling(
@@ -164,3 +165,10 @@ export const updateLessonImageController =
       );
     },
   );
+
+export const reorderLessonContentsController = errorUtilities.withControllerErrorHandling(
+  async (req: Request, res: Response) => {
+    const result = await contentRepositories.reorderLessonContents(String(req.params.lessonId), req.body?.expectedOrder, req.body?.orderedIds);
+    return responseUtilities.responseHandler(res, "Content order saved", 200, result);
+  },
+);
