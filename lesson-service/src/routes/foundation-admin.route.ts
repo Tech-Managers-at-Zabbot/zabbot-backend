@@ -63,14 +63,29 @@ const readWord = async (id: string, t?: Transaction) => {
   const breakdownUses = await rows('SELECT count(*)::int AS count FROM public.bite_word_breakdowns WHERE "wordId"=$id', {id}, t);
   return {word,media,uses,breakdownCount:breakdownUses[0].count};
 };
-const wordFields = (v: unknown) => {
+// Internal import/reconciliation identity; never regenerate on edit. The UUID
+// suffix prevents two words with the same spelling/gloss/sense from colliding.
+export const generatedStableKey=(gloss:string,sense:string,id:string):string=>{
+  const stem=searchKey(gloss+"-"+sense).replace(/[^a-z0-9]+/g,"-").replace(/^-+|-+$/g,"").slice(0,60).replace(/-+$/g,"")||"word";
+  return stem+"-"+id.replace(/-/g,"").toLowerCase();
+};
+const namedText=(value:unknown,max:number,label:string,required=true):string=>{
+  try{return str(value,max,required);}
+  catch{throw new Invalid(label+(required?" is required and must be":" must be")+" valid text (up to "+max+" characters).");}
+};
+export const wordFields = (v: unknown, newId?:string) => {
   const d = obj(v);
-  const stableKey = str(d.stableKey,100);
-  requireThat(/^[a-z0-9][a-z0-9_-]{0,99}$/.test(stableKey), "Key must use lowercase letters, digits, hyphen or underscore");
-  const yorubaText = str(d.yorubaText,500), englishGloss = str(d.englishGloss,500);
-  const senseKey = str(d.senseKey,100);
-  const phoneticGuide = str(d.phoneticGuide ?? "",500,false);
-  const tones = list(d.tones).map(t => oneOf(t,["Do","Re","Mi"]));
+  const yorubaText = namedText(d.yorubaText,500,"Yorùbá"), englishGloss = namedText(d.englishGloss,500,"English meaning");
+  const senseKey = namedText(d.senseKey,100,"Meaning / sense key");
+  const enteredKey = namedText(d.stableKey ?? "",100,"Stable key",false);
+  const stableKey = enteredKey || (newId ? generatedStableKey(englishGloss,senseKey,newId) : "");
+  requireThat(/^[a-z0-9][a-z0-9_-]{0,99}$/.test(stableKey), "Stable key must use lowercase letters, digits, hyphens or underscores. Leave it blank only when creating a word.");
+  const phoneticGuide = namedText(d.phoneticGuide ?? "",500,"Phonetic guide",false);
+  const tones = list(d.tones).map(t => {
+    const label=typeof t==="string"?t.trim().toLowerCase():"";
+    requireThat(["do","re","mi"].includes(label),"Tones must be Do, Re or Mi (any capitalization).");
+    return label[0].toUpperCase()+label.slice(1);
+  });
   requireThat(tones.length > 0, "Enter at least one tonal indicator");
   return {languageId:uuid(d.languageId),stableKey,yorubaText,englishGloss,senseKey,phoneticGuide,tones:JSON.stringify(tones),searchKey:searchKey(yorubaText+" "+englishGloss+" "+stableKey+" "+senseKey)};
 };
@@ -88,7 +103,7 @@ router.get("/words", wrap(async req => {
 }));
 router.get("/words/:id", wrap(req => readWord(uuid(req.params.id))));
 router.post("/words", wrap(req => mutate(async t => {
-  const d = wordFields(req.body), id = randomUUID();
+  const id = randomUUID(), d = wordFields(req.body,id);
   await one('SELECT id FROM public.languages WHERE id=$id FOR KEY SHARE',{id:d.languageId},t);
   await execute('INSERT INTO public.foundation_words (id,"languageId","stableKey","yorubaText","englishGloss","senseKey","phoneticGuide",tones,"searchKey") VALUES ($id,$languageId,$stableKey,$yorubaText,$englishGloss,$senseKey,$phoneticGuide,$tones::jsonb,$searchKey)',{id,...d},t);
   return readWord(id,t);
