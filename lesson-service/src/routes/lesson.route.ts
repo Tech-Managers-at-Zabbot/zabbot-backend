@@ -10,6 +10,7 @@ import {
   getLanguageLessonsController,
   getCourseLessonsController,
   updateLessonImageController,
+  reorderLessonContentsController,
 } from "../controllers/lesson.controller";
 import {
   generalAuthFunction,
@@ -70,6 +71,12 @@ router.get(
     next();
   },
   getLessonWithContentsController,
+);
+router.put(
+  "/admin/content-order/:lessonId",
+  generalAuthFunction,
+  rolePermit(["admin"]),
+  reorderLessonContentsController,
 );
 router.get(
   "/language-lessons/:languageId",
