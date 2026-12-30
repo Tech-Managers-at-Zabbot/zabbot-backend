@@ -113,3 +113,6 @@ jobs:
         run: npx ts-node --prefer-ts-exts --transpile-only notification-service/src/services/passwordRecoveryEmail.regression.test.ts
       - name: CUR-10A content ordering and admin authorization regression tests
         run: node --test lesson-service/test/content-order.regression.test.cjs
+
+      - name: CUR-11A ADMIN vocabulary catalogue read-only projection and authorization
+        run: node --test lesson-service/test/vocabulary-catalogue.regression.test.cjs
