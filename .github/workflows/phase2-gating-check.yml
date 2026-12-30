@@ -116,3 +116,6 @@ jobs:
 
       - name: CUR-10A content ordering and admin authorization regression tests
         run: node --test lesson-service/test/content-order.regression.test.cjs
+
+      - name: CUR-11A ADMIN vocabulary catalogue read-only projection and authorization
+        run: node --test lesson-service/test/vocabulary-catalogue.regression.test.cjs
