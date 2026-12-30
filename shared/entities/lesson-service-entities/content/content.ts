@@ -10,6 +10,7 @@ import {
 class Contents extends Model<ContentAttributes> implements ContentAttributes {
   public id!: string;
   public lessonId!: string;
+  public displayOrder?: number | null;
   public languageId!: string;
   public translation?: string;
   public contentType!: string;
@@ -36,6 +37,10 @@ Contents.init(
     lessonId: {
       type: DataTypes.UUID,
       allowNull: false,
+    },
+    displayOrder: {
+      type: DataTypes.INTEGER,
+      allowNull: true,
     },
     languageId: {
       type: DataTypes.UUID,
