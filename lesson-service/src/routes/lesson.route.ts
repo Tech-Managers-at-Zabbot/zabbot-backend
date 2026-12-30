@@ -11,6 +11,7 @@ import {
   getCourseLessonsController,
   updateLessonImageController,
   reorderLessonContentsController,
+  getAdminVocabularyCatalogueController,
 } from "../controllers/lesson.controller";
 import {
   generalAuthFunction,
@@ -71,6 +72,16 @@ router.get(
     next();
   },
   getLessonWithContentsController,
+);
+router.get(
+  "/admin/vocabulary-catalogue",
+  generalAuthFunction,
+  rolePermit(["admin"]),
+  (_req, res, next) => {
+    res.setHeader("Cache-Control", "private, no-store");
+    next();
+  },
+  getAdminVocabularyCatalogueController,
 );
 router.put(
   "/admin/content-order/:lessonId",
