@@ -16,6 +16,7 @@ export interface ContentFileAttributes {
 
 export interface ContentAttributes {
   id: string;
+  displayOrder?: number | null;
   lessonId: string;
   lesson?: {
     name: string;
