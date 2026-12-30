@@ -2,8 +2,56 @@ import Contents from "../../../shared/entities/lesson-service-entities/content/c
 import { errorUtilities } from "../../../shared/utilities";
 import ContentFiles from "../../../shared/entities/lesson-service-entities/contentFile/content-file";
 import { Op, Sequelize, Transaction } from "sequelize";
+import { users_service_db } from "../../../config/databases";
+
+// Legacy priority and date are retained for unsequenced records. Explicit
+// positions take precedence; null positions append in legacy order.
+export function sortLessonContents<T extends { id: string; displayOrder?: number | null; contentType?: string; isGrammarRule?: boolean; createdAt?: Date | string }>(rows: T[]): T[] {
+  const priority = (content: T) => content.contentType === "normal" ? 1 : content.isGrammarRule === true ? 2 : content.contentType === "proverbs" ? 3 : 4;
+  return [...rows].sort((a, b) => {
+    const ao = a.displayOrder ?? Number.MAX_SAFE_INTEGER;
+    const bo = b.displayOrder ?? Number.MAX_SAFE_INTEGER;
+    return ao - bo || priority(a) - priority(b) ||
+      new Date(a.createdAt ?? 0).getTime() - new Date(b.createdAt ?? 0).getTime() ||
+      a.id.localeCompare(b.id);
+  });
+}
+
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+function validIds(value: unknown): value is string[] {
+  return Array.isArray(value) && value.length > 0 && value.length <= 2000 &&
+    value.every(id => typeof id === "string" && UUID.test(id)) &&
+    new Set(value).size === value.length;
+}
 
 const contentRepositories = {
+  reorderLessonContents: async (lessonId: string, expectedOrder: unknown, orderedIds: unknown) => {
+    if (!UUID.test(lessonId) || !validIds(expectedOrder) || !validIds(orderedIds) ||
+        expectedOrder.length !== orderedIds.length || orderedIds.some(id => !expectedOrder.includes(id))) {
+      throw errorUtilities.createError("Provide a complete, unique list of content IDs", 400);
+    }
+
+    return users_service_db.transaction(async transaction => {
+      // Serialize order changes with inserts/deletes from older clients and
+      // import scripts, as well as concurrent administrator reorder requests.
+      await users_service_db.query("SET LOCAL lock_timeout = '5s'", { transaction });
+      await users_service_db.query("LOCK TABLE public.contents IN SHARE ROW EXCLUSIVE MODE", { transaction });
+      const rows = await Contents.findAll({ where: { lessonId }, raw: true, transaction });
+      const actual = sortLessonContents(rows).map(content => content.id);
+      if (actual.length !== expectedOrder.length || actual.some((id, i) => id !== expectedOrder[i])) {
+        throw errorUtilities.createError("Content order changed. Refresh and try again.", 409);
+      }
+      // Clear only this lesson's positions to avoid unique-index collisions
+      // during swaps. Both operations are atomic and preserve timestamps.
+      await Contents.update({ displayOrder: null }, { where: { lessonId }, silent: true, transaction });
+      for (const [i, id] of orderedIds.entries()) {
+        const [count] = await Contents.update({ displayOrder: i + 1 }, { where: { id, lessonId }, silent: true, transaction });
+        if (count !== 1) throw errorUtilities.createError("Content order changed. Refresh and try again.", 409);
+      }
+      return { orderedIds };
+    });
+  },
+
   // CRUD CONTENTS SESSION START
   getContents: async () => {
     try {
@@ -47,28 +95,7 @@ const contentRepositories = {
         raw: true,
       });
 
-      const sortedContents = contents.sort(
-        (a: Record<string, any>, b: Record<string, any>) => {
-          const getPriority = (content: any) => {
-            if (content.contentType === "normal") return 1;
-            if (content.isGrammarRule === true) return 2;
-            if (content.contentType === "proverbs") return 3;
-            return 4;
-          };
-
-          const priorityA = getPriority(a);
-          const priorityB = getPriority(b);
-
-          if (priorityA !== priorityB) {
-            return priorityA - priorityB;
-          }
-          return (
-            new Date(a.createdAt).getTime() - new Date(b.createdAt).getTime()
-          );
-        },
-      );
-
-      return sortedContents;
+      return sortLessonContents(contents);
     } catch (error: any) {
       throw errorUtilities.createError(
         `Error fetching contents for this lesson: ${error.message}`,
@@ -95,7 +122,9 @@ const contentRepositories = {
   createContent: async (contentData: any, transaction?: Transaction) => {
     try {
       // Create a new content
-      const newContent = await Contents.create(contentData, { transaction });
+      const payload = { ...contentData };
+      delete payload.displayOrder;
+      const newContent = await Contents.create(payload, { transaction });
 
       return newContent;
     } catch (error: any) {
@@ -118,6 +147,7 @@ const contentRepositories = {
 
       const payload = { ...contentData };
       delete payload.id;
+      delete payload.displayOrder;
 
       const [rowsUpdated, [updatedContent]] = await Contents.update(payload, {
         where: { id },
