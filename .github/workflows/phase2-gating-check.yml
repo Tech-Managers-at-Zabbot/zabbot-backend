@@ -111,3 +111,5 @@ jobs:
         run: npx ts-node --prefer-ts-exts --transpile-only user-service/src/services/authServices/passwordReset.regression.test.ts
       - name: SEC-09G password recovery email sanitization tests
         run: npx ts-node --prefer-ts-exts --transpile-only notification-service/src/services/passwordRecoveryEmail.regression.test.ts
+      - name: CUR-10A content ordering and admin authorization regression tests
+        run: node --test lesson-service/test/content-order.regression.test.cjs
