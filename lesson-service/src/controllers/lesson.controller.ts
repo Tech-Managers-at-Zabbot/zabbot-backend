@@ -3,6 +3,7 @@ import lessonService from "../services/lessonServices/lesson.service";
 import { errorUtilities, responseUtilities } from "../../../shared/utilities";
 import courseService from "../services/lessonServices/course.service";
 import contentRepositories from "../repositories/content.repository";
+import { getVocabularyCatalogue } from "../repositories/vocabulary-catalogue.repository";
 
 // Controller to get all lessons
 export const getLessonsController = errorUtilities.withControllerErrorHandling(
@@ -170,5 +171,13 @@ export const reorderLessonContentsController = errorUtilities.withControllerErro
   async (req: Request, res: Response) => {
     const result = await contentRepositories.reorderLessonContents(String(req.params.lessonId), req.body?.expectedOrder, req.body?.orderedIds);
     return responseUtilities.responseHandler(res, "Content order saved", 200, result);
+  },
+);
+
+// Separate ADMIN-only catalogue; does not call learner entitlement endpoints.
+export const getAdminVocabularyCatalogueController = errorUtilities.withControllerErrorHandling(
+  async (_req: Request, res: Response) => {
+    const rows = await getVocabularyCatalogue();
+    return responseUtilities.responseHandler(res, "Vocabulary catalogue", 200, rows);
   },
 );
