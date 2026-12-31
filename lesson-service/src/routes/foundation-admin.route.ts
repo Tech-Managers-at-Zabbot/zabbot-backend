@@ -4,6 +4,8 @@ import { createHash, randomUUID } from "crypto";
 import { users_service_db } from "../../../config/databases";
 import { generalAuthFunction, rolePermit } from "../../../shared/middleware/authorization.middleware";
 
+import { deriveFoundationGuide } from "./foundation-phonetic";
+
 const router = express.Router();
 router.use(generalAuthFunction, rolePermit(["admin"]), (_req: Request, res: Response, next: NextFunction) => {
   res.setHeader("Cache-Control", "private, no-store"); next();
@@ -104,7 +106,8 @@ router.get("/words", wrap(async req => {
 router.get("/words/:id", wrap(req => readWord(uuid(req.params.id))));
 router.post("/words", wrap(req => mutate(async t => {
   const id = randomUUID(), d = wordFields(req.body,id);
-  await one('SELECT id FROM public.languages WHERE id=$id FOR KEY SHARE',{id:d.languageId},t);
+  const language=await one('SELECT id,title FROM public.languages WHERE id=$id FOR KEY SHARE',{id:d.languageId},t);
+  d.phoneticGuide=deriveFoundationGuide(language.title,d.yorubaText,JSON.parse(d.tones));
   await execute('INSERT INTO public.foundation_words (id,"languageId","stableKey","yorubaText","englishGloss","senseKey","phoneticGuide",tones,"searchKey") VALUES ($id,$languageId,$stableKey,$yorubaText,$englishGloss,$senseKey,$phoneticGuide,$tones::jsonb,$searchKey)',{id,...d},t);
   return readWord(id,t);
 })));
@@ -113,6 +116,17 @@ router.put("/words/:id", wrap(req => mutate(async t => {
   const old=await one('SELECT * FROM public.foundation_words WHERE id=$id FOR UPDATE',{id},t);
   requireThat(old.version===version,"Word changed; refresh",409);
   requireThat(old.status!=="archived" && old.languageId===d.languageId && old.stableKey===d.stableKey,"Archived words and identity fields cannot be edited",409);
+  const sameSpelling=old.yorubaText===d.yorubaText && JSON.stringify(old.tones)===d.tones;
+  const sameWord=sameSpelling && old.englishGloss===d.englishGloss && old.senseKey===d.senseKey;
+  const language=await one('SELECT id,title FROM public.languages WHERE id=$id FOR KEY SHARE',{id:d.languageId},t);
+  d.phoneticGuide=sameSpelling && old.phoneticGuide ? old.phoneticGuide : deriveFoundationGuide(language.title,d.yorubaText,JSON.parse(d.tones));
+  if(sameWord) {
+    // An unchanged save never withdraws approved media or a published word.
+    if(old.status==="draft" && !old.phoneticGuide && d.phoneticGuide) {
+      await execute('UPDATE public.foundation_words SET "phoneticGuide"=$phoneticGuide,version=version+1,"updatedAt"=now() WHERE id=$id',{id,phoneticGuide:d.phoneticGuide},t);
+    }
+    return readWord(id,t);
+  }
   await execute('UPDATE public.foundation_words SET "yorubaText"=$yorubaText,"englishGloss"=$englishGloss,"senseKey"=$senseKey,"phoneticGuide"=$phoneticGuide,tones=$tones::jsonb,"searchKey"=$searchKey,status=\'draft\',"reviewEvidence"=\'\',version=version+1,"updatedAt"=now() WHERE id=$id',{id,...d},t);
   // A changed lexical form may invalidate the audio; require explicit re-review.
   await execute('UPDATE public.foundation_word_media SET status=\'draft\',"reviewEvidence"=\'\',version=version+1,"updatedAt"=now() WHERE "wordId"=$id AND status=\'approved\'',{id},t);
@@ -142,6 +156,43 @@ export const mediaUrl = (v: unknown, kind: string) => {
   requireThat(url.protocol==="https:" && url.hostname==="res.cloudinary.com" && !url.username && !url.password && !url.port && !url.search && !url.hash && url.pathname.startsWith(prefix), "Use the existing Zabbot Cloudinary delivery URL");
   return raw;
 };
+// Read-only, administrator-authorized picker. The attach endpoint independently
+// validates source IDs, delivery URLs and rejected reference recordings.
+router.get("/media-sources",wrap(async req=>{
+  const languageId=uuid(req.query.languageId), kind=oneOf(req.query.kind,["image","audio"]);
+  const voice=oneOf(req.query.voice,kind==="image"?["none"]:["female","male"]);
+  const q=str(req.query.q??"",200,false).toLowerCase();
+  requireThat(q.length>=2,"Enter at least two characters to search existing media");
+  const language=await one('SELECT id,title FROM public.languages WHERE id=$id',{id:languageId});
+  const candidates=await rows(`
+    WITH candidates AS (
+      SELECT 'bite' AS "sourceType",f.id::text AS "sourceId",f."filePath" AS url,
+        regexp_replace(COALESCE(c."customText",''),'<[^>]*>',' ','g') AS label
+      FROM public.content_files f JOIN public.contents c ON c.id=f."contentId"
+      WHERE c."languageId"=$languageId::uuid AND f."contentType"::text=$kind AND c."contentType"='normal' AND NOT c."isGrammarRule"
+      UNION ALL
+      SELECT 'flashcard',f.id::text,a.url,concat_ws(' — ',f."englishWord",f."yorubaWord")
+      FROM public.flashcards f
+      CROSS JOIN LATERAL jsonb_array_elements_text(
+        CASE WHEN $kind='image' THEN jsonb_build_array(f.image) ELSE CASE WHEN jsonb_typeof(to_jsonb(f.audio))='array' THEN to_jsonb(f.audio) ELSE '[]'::jsonb END END
+      ) a(url)
+      WHERE (lower(f.language) IN (lower($title),lower(($languageId::uuid)::text)) OR ($yoruba AND lower(f.language) IN ('yoruba','yorùbá')))
+      UNION ALL
+      SELECT 'para',p.id::text,CASE WHEN $voice='male' THEN p."maleVoice" ELSE p."femaleVoice" END,
+        concat_ws(' — ',p."englishWord",p."yorubaWord")
+      FROM public.reference_pronunciation p WHERE $yoruba::boolean AND $kind::text='audio'
+    )
+    SELECT "sourceType","sourceId",url,left(label,300) AS label FROM candidates
+    WHERE url IS NOT NULL AND strpos(lower(label),$q)>0
+    ORDER BY label,"sourceId",url LIMIT 100
+  `,{languageId,kind,voice,q,title:language.title,yoruba:searchKey(language.title)==="yoruba"});
+  const rejected=await rows('SELECT id,"maleVoice" FROM public.reference_pronunciation WHERE "maleVoice" IS NOT NULL');
+  const blockedUrls=new Set(rejected.filter(r=>blockedMaleRefs.has(r.id)).map(r=>r.maleVoice));
+  return candidates.filter(c=>{
+    if(blockedUrls.has(c.url))return false;
+    try{mediaUrl(c.url,kind);return true;}catch{return false;}
+  }).slice(0,25);
+}));
 router.post("/words/:id/media", wrap(req => mutate(async t => {
   const wordId=uuid(req.params.id), d=obj(req.body), id=randomUUID();
   const owner=await one('SELECT * FROM public.foundation_words WHERE id=$id FOR UPDATE',{id:wordId},t);
@@ -223,3 +274,4 @@ router.put("/steps/:id",saveLinks("step"));
 router.get("/bites/:id",wrap(req=>context("bite",uuid(req.params.id))));
 router.put("/bites/:id",saveLinks("bite"));
 export default router;
+
