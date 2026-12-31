@@ -97,10 +97,13 @@ router.get("/words", wrap(async req => {
   const page = req.query.page === undefined ? 1 : Number(req.query.page);
   requireThat(Number.isSafeInteger(page) && page >= 1 && page <= 10000, "Invalid page");
   const language = req.query.languageId ? uuid(req.query.languageId) : null;
-  const filter = 'WHERE ($language::uuid IS NULL OR w."languageId"=$language::uuid) AND strpos(w."searchKey",$q)>0';
+  requireThat(req.query.includeArchived===undefined||req.query.includeArchived==="true"||req.query.includeArchived==="false","Invalid archived filter");
+  const includeArchived=req.query.includeArchived==="true";
+  // Filter before pagination and use the identical predicate for total count.
+  const filter = 'WHERE ($language::uuid IS NULL OR w."languageId"=$language::uuid) AND strpos(w."searchKey",$q)>0 AND ($includeArchived::boolean OR w.status<>\'archived\')';
   // strpos(x,'') is 1, so empty search lists all.
-  const found = await rows('SELECT w.id,w."languageId",w."stableKey",w."yorubaText",w."englishGloss",w."senseKey",w.status,w.version,(SELECT count(*)::int FROM public.lesson_foundation_words a WHERE a."wordId"=w.id) AS "stepCount" FROM public.foundation_words w '+filter+' ORDER BY w."searchKey",w.id LIMIT 25 OFFSET $offset', {language,q,offset:(page-1)*25});
-  const count = await rows('SELECT count(*)::int AS total FROM public.foundation_words w '+filter,{language,q});
+  const found = await rows('SELECT w.id,w."languageId",w."stableKey",w."yorubaText",w."englishGloss",w."senseKey",w.status,w.version,(SELECT count(*)::int FROM public.lesson_foundation_words a WHERE a."wordId"=w.id) AS "stepCount" FROM public.foundation_words w '+filter+' ORDER BY w."searchKey",w.id LIMIT 25 OFFSET $offset', {language,q,includeArchived,offset:(page-1)*25});
+  const count = await rows('SELECT count(*)::int AS total FROM public.foundation_words w '+filter,{language,q,includeArchived});
   return {items:found,total:count[0].total,page};
 }));
 router.get("/words/:id", wrap(req => readWord(uuid(req.params.id))));
@@ -274,4 +277,5 @@ router.put("/steps/:id",saveLinks("step"));
 router.get("/bites/:id",wrap(req=>context("bite",uuid(req.params.id))));
 router.put("/bites/:id",saveLinks("bite"));
 export default router;
+
 
