@@ -11,10 +11,12 @@ import leaderboardRouter from './leaderboard.route';
 import userLessonRouter from './userLesson.route';
 
 import foundationAdminRouter from './foundation-admin.route';
+import foundationLearnerRouter from './foundation-learner.route';
 
 const rootRouter = express.Router()
 
 rootRouter.use('/admin/foundation', foundationAdminRouter);
+rootRouter.use('/lessons', foundationLearnerRouter);
 rootRouter.use('/lessons', lessonRouter);
 rootRouter.use('/languages', languageRouter);
 rootRouter.use('/daily-words', dailyWordRouter);

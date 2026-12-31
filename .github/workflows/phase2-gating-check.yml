@@ -121,3 +121,6 @@ jobs:
         run: node --test lesson-service/test/vocabulary-catalogue.regression.test.cjs
       - name: CUR-14B foundation ADMIN isolation and approval regression tests
         run: node --test lesson-service/test/foundation-admin.regression.test.cjs
+      - name: CUR-14C/D learner foundation and word breakdown entitlement regression tests
+        run: node --test lesson-service/test/foundation-learner.regression.test.cjs
+
