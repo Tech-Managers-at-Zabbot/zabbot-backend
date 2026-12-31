@@ -68,3 +68,20 @@ test("media picker is read-only and removes blocked or invalid delivery URLs",as
  const r=await call("GET /media-sources",{}, {},{languageId:lang,kind:"audio",voice:"male",q:"house"});
  assert.equal(r.status,200);assert.deepEqual(r.result.data,[{url:good}]);assert.ok(!statements.some(s=>/^UPDATE|^INSERT|^DELETE/.test(s)));
 });
+
+
+test("archived words excluded before pagination and count, explicit inclusion is read-only",async()=>{
+ const records=[{id,status:"approved"},{id:other,status:"archived"}];let binds=[];
+ query=(sql,opts)=>{
+  assert.match(sql,/w.status<>'archived'/);binds.push(opts.bind);
+  const visible=records.filter(w=>opts.bind.includeArchived||w.status!=="archived");
+  return sql.includes("AS total")?[{total:visible.length}]:visible;
+ };
+ statements=[];let r=await call("GET /words",{}, {},{});
+ assert.equal(r.status,200);assert.equal(r.result.data.total,1);assert.deepEqual(r.result.data.items,[records[0]]);
+ assert.equal(binds[0].includeArchived,false);assert.equal(binds[1].includeArchived,false);
+ r=await call("GET /words",{}, {},{includeArchived:"true",page:"2",q:"house",languageId:lang});
+ assert.equal(r.status,200);assert.equal(r.result.data.total,2);assert.equal(binds[2].offset,25);assert.equal(binds[2].language,lang);assert.equal(binds[3].includeArchived,true);
+ r=await call("GET /words",{}, {},{includeArchived:"bad"});assert.equal(r.status,400);
+ assert.ok(statements.every(s=>s.startsWith("SELECT")));
+});
