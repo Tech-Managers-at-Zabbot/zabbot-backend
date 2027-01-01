@@ -11,6 +11,7 @@ class Lessons extends Model<LessonAttributes> implements LessonAttributes {
   public updatedAt?: Date;
   public orderNumber!: string;
   public totalContents?: number;
+  public plannedBiteCount?: number | null;
   public languageId!: string;
   public headLineTag?: string;
   public lessonImg!: string;
@@ -67,6 +68,11 @@ Lessons.init(
     courseId: {
       type: DataTypes.UUID,
       allowNull: false,
+    },
+    plannedBiteCount: {
+      type: DataTypes.INTEGER,
+      allowNull: true,
+      validate: { min: 1, max: 250 },
     },
     totalContents: {
       type: DataTypes.INTEGER,
