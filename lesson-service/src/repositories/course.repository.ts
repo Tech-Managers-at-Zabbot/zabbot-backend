@@ -1,18 +1,7 @@
-import { Transaction, literal, FindAttributeOptions } from "sequelize";
+import { Transaction } from "sequelize";
 import { errorUtilities } from "../../../shared/utilities";
 import Courses from "../../../shared/entities/lesson-service-entities/course/course";
 // import LanguageContents from "../entities/language-content";
-
-// Metadata only: include every Step, including inactive Steps; no content joins.
-const durationAttribute = () => [
-  literal('COALESCE((SELECT SUM(l."estimatedDuration") FROM "lessons" l WHERE l."courseId" = "Courses"."id"), 0)::integer'),
-  "estimatedDuration",
-] as [ReturnType<typeof literal>, string];
-
-export function courseDurationAttributes(projections?: string[]): FindAttributeOptions {
-  if (projections) return projections.map(name => name === "estimatedDuration" ? durationAttribute() : name);
-  return { exclude: ["estimatedDuration"], include: [durationAttribute()] };
-}
 
 const courseRepositories = {
   getCourses: async ({
@@ -40,7 +29,6 @@ const courseRepositories = {
       const courses = await Courses.findAll({
         where,
         order: [["orderNumber", "ASC"]],
-        attributes: courseDurationAttributes(),
       });
 
       return courses;
@@ -59,7 +47,7 @@ const courseRepositories = {
           id,
         },
         raw: true,
-        attributes: courseDurationAttributes(projections),
+        attributes: projections ? projections : undefined,
       });
 
       return course;
@@ -76,7 +64,6 @@ const courseRepositories = {
       const course = await Courses.findOne({
         where: { languageId },
         raw: true,
-        attributes: courseDurationAttributes(),
       });
 
       return course;
