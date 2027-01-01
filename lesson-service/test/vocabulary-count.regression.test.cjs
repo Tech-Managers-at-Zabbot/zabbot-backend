@@ -141,3 +141,40 @@ test("gated Journey listing includes counts but does not query or expose lesson 
     else process.env.ZABBOT_SUBSCRIPTION_GATING_ENFORCE=before;
   }
 });
+
+test("inactive plan remains separate from actual vocabulary counts", async () => {
+  const sample = {...lessons[2], isActive:false, plannedBiteCount:20};
+  const [inactive] = await withVocabularyCounts([sample]);
+  assert.equal(inactive.plannedBiteCount,20);
+  assert.equal(inactive.totalContents,0);
+  const [active] = await withVocabularyCounts([{...sample,isActive:true}]);
+  assert.equal(active.totalContents,0);
+});
+
+test("Journey read queries calculate durations from all Steps without an active filter", async () => {
+  const seen = [];
+  const repo = load("repositories/course.repository.ts", {
+    sequelize: {literal: value => ({sql:value})},
+    "../../../shared/utilities": utilities,
+    "../../../shared/entities/lesson-service-entities/course/course": {
+      findAll: async options => {seen.push(options);return [];},
+      findOne: async options => {seen.push(options);return null;},
+    },
+  }).default;
+  await repo.getCourses({languageId:"yoruba"});
+  await repo.getCourse("journey");
+  await repo.getCourseWithLanguageId("yoruba");
+  for (const query of seen) {
+    assert.deepEqual(query.attributes.exclude,["estimatedDuration"]);
+    const [expr, alias] = query.attributes.include[0];
+    assert.equal(alias,"estimatedDuration");
+    assert.match(expr.sql,/SUM\(l\."estimatedDuration"\)/);
+    assert.match(expr.sql,/l\."courseId" = "Courses"\."id"/);
+    assert.doesNotMatch(expr.sql,/isActive/);
+  }
+  await repo.getCourse("journey",["id","estimatedDuration"]);
+  assert.equal(seen.at(-1).attributes[0],"id");
+  assert.equal(seen.at(-1).attributes[1][1],"estimatedDuration");
+  await repo.getCourse("journey",["id"]);
+  assert.deepEqual(seen.at(-1).attributes,["id"]);
+});

@@ -51,6 +51,11 @@ Lessons.init({
         type: sequelize_1.DataTypes.UUID,
         allowNull: false,
     },
+    plannedBiteCount: {
+        type: sequelize_1.DataTypes.INTEGER,
+        allowNull: true,
+        validate: { min: 1, max: 250 },
+    },
     totalContents: {
         type: sequelize_1.DataTypes.INTEGER,
         allowNull: true,

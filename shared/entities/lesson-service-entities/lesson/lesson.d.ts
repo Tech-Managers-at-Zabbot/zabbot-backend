@@ -9,6 +9,7 @@ declare class Lessons extends Model<LessonAttributes> implements LessonAttribute
     updatedAt?: Date;
     orderNumber: string;
     totalContents?: number;
+    plannedBiteCount?: number | null;
     languageId: string;
     headLineTag?: string;
     lessonImg: string;

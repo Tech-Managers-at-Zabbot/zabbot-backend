@@ -125,6 +125,7 @@ export interface LessonAttributes {
   estimatedDuration: number;
   isActive?: boolean;
   createdAt: Date;
+  plannedBiteCount?: number | null;
   totalContents?: number;
   outcomes?: string;
   objectives?: string;

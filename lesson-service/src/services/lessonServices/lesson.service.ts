@@ -142,8 +142,16 @@ const getLessonWithContents = errorUtilities.withServiceErrorHandling(
   },
 );
 
+function validatePlannedBiteCount(value: unknown) {
+  if (value !== undefined && value !== null &&
+      (typeof value !== "number" || !Number.isInteger(value) || value < 1 || value > 250)) {
+    throw errorUtilities.createError("Planned Bite count must be a whole number between 1 and 250", 400);
+  }
+}
+
 const createLesson = errorUtilities.withServiceErrorHandling(
   async (lessonData: Record<string, any>) => {
+    validatePlannedBiteCount(lessonData.plannedBiteCount);
     const { contents, languageId } = lessonData;
     const payload = {
       ...lessonData,
@@ -198,6 +206,7 @@ const createLesson = errorUtilities.withServiceErrorHandling(
 
 const updateLesson = errorUtilities.withServiceErrorHandling(
   async (id: string, lessonData: Record<string, any>) => {
+    validatePlannedBiteCount(lessonData.plannedBiteCount);
     const lesson = await lessonRepositories.getLesson(id);
     if (!lesson) throw errorUtilities.createError(`Lesson not found`, 404);
 
